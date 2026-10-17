@@ -993,14 +993,12 @@ namespace UniversalDownloader.Services
                             var resolved = await _allohaResolver.ResolveStreamUrlAsync(player.IframeUrl, pageReferer, cancellationToken);
                             if (!string.IsNullOrWhiteSpace(resolved))
                             {
-                                bool reachable = await IsStreamReachableAsync(resolved);
-                                if (reachable)
-                                {
-                                    player.StreamUrl = resolved;
-                                    return (resolved, player);
-                                }
+                                // Alloha CDN URLs are token-signed — trust the resolved URL directly
+                                // (a plain HTTP GET check often fails due to missing auth context)
+                                player.StreamUrl = resolved;
+                                return (resolved, player);
                             }
-                            Debug.WriteLine($"[NewDeafService] Alloha stream unreachable or failed, trying fallback for ep {episode.EpisodeNumber}");
+                            Debug.WriteLine($"[NewDeafService] Alloha resolution failed for ep {episode.EpisodeNumber}");
                         }
                     }
                 }
