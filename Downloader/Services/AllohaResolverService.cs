@@ -30,8 +30,8 @@ namespace UniversalDownloader.Services
 
         private static readonly ConcurrentDictionary<string, string> _scriptCache = new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-        private const string KnownFingerprint = "a8ca5ee9bc6aea4e47033d72f4bf6173ba400729b35b7c9f90f3dc7ca6a430fe";
-        private const string UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+        private const string KnownFingerprint = "b23b4cbc55852c83f4e0cdfaff9862c3d6b72fb335ee04d48a60804b466fb4d2";
+        private const string UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36";
 
         public Task<string?> ResolveStreamUrlAsync(string allohaUrl, CancellationToken cancellationToken = default)
             => ResolveStreamUrlAsync(allohaUrl, null, cancellationToken);
@@ -121,6 +121,13 @@ namespace UniversalDownloader.Services
 
                     if (!string.IsNullOrEmpty(data))
                     {
+                        // The real browser always sends av1=true, audio= and subtitle= – required by allo CDN
+                        if (fullUrl.Contains("/bnsi/", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (!data.Contains("av1=")) data += "&av1=true";
+                            if (!data.Contains("audio=")) data += "&audio=";
+                            if (!data.Contains("subtitle=")) data += "&subtitle=";
+                        }
                         req.Content = new StringContent(data, Encoding.UTF8, "application/x-www-form-urlencoded");
                     }
 
@@ -223,8 +230,10 @@ namespace UniversalDownloader.Services
                                 var formData = new Dictionary<string, string>
                                 {
                                     { "token", tokenStr },
-                                    { "av1", "false" },
-                                    { "autoplay", "0" }
+                                    { "av1", "true" },
+                                    { "autoplay", "0" },
+                                    { "audio", "" },
+                                    { "subtitle", "" }
                                 };
                                 bnsiReq.Content = new FormUrlEncodedContent(formData);
 
