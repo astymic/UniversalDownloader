@@ -1350,14 +1350,16 @@ namespace UniversalDownloader.Services
             }
             else if (url.Contains("vkvideo.cloud", StringComparison.OrdinalIgnoreCase) ||
                      url.Contains("allplay", StringComparison.OrdinalIgnoreCase) ||
-                     url.Contains("alloha", StringComparison.OrdinalIgnoreCase))
+                     url.Contains("alloha", StringComparison.OrdinalIgnoreCase) ||
+                     url.Contains("cdnlbox", StringComparison.OrdinalIgnoreCase))
             {
                 psi.ArgumentList.Add("--user-agent");
-                psi.ArgumentList.Add("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+                psi.ArgumentList.Add("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
                 psi.ArgumentList.Add("--referer");
-                psi.ArgumentList.Add("https://alloha.yani.tv/");
+                psi.ArgumentList.Add("https://allo.cdnlbox.club/");
                 psi.ArgumentList.Add("--add-header");
-                psi.ArgumentList.Add("Origin:https://alloha.yani.tv");
+                psi.ArgumentList.Add("Origin:https://allo.cdnlbox.club");
+                psi.ArgumentList.Add("--hls-prefer-ffmpeg");
             }
             else
             {
