@@ -36,7 +36,7 @@ namespace UniversalDownloader.Models
         public string Name { get; set; } = string.Empty;
         public int AvailableEpisodesCount { get; set; }
         public int TotalEpisodesCount { get; set; }
-        public string DisplayBadge => TotalEpisodesCount > 0 ? $"{Name} ({AvailableEpisodesCount}/{TotalEpisodesCount})" : Name;
+        public string DisplayBadge => TotalEpisodesCount > 1 ? $"{Name} ({AvailableEpisodesCount}/{TotalEpisodesCount})" : Name;
         public ObservableCollection<AnimeEpisodeInfo> Episodes { get; set; } = new();
 
         public override string ToString() => DisplayBadge;

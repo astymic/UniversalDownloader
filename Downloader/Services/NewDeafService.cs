@@ -165,17 +165,22 @@ namespace UniversalDownloader.Services
             {
                 try
                 {
-                    if (pUrl.Contains("nextembed", StringComparison.OrdinalIgnoreCase))
+                    Uri? uri = null;
+                    try { uri = new Uri(pUrl); } catch { }
+                    string host = uri?.Host?.ToLowerInvariant() ?? "";
+                    string path = uri?.AbsolutePath?.ToLowerInvariant() ?? "";
+
+                    if (host.Contains("gencit") || host.Contains("ashdi") || path.Contains("/bil/"))
                     {
-                        await ProcessNextEmbedPlayerAsync(pUrl, url, dubMap, cancellationToken);
+                        await ProcessGencitPlayerAsync(pUrl, url, dubMap, cancellationToken);
                     }
-                    else if (pUrl.Contains("alloha", StringComparison.OrdinalIgnoreCase) || pUrl.Contains("cdnlbox", StringComparison.OrdinalIgnoreCase))
+                    else if (host.Contains("alloha") || host.Contains("cdnlbox"))
                     {
                         await ProcessAllohaPlayerAsync(pUrl, url, dubMap, cancellationToken);
                     }
-                    else if (pUrl.Contains("gencit", StringComparison.OrdinalIgnoreCase) || pUrl.Contains("ashdi", StringComparison.OrdinalIgnoreCase) || pUrl.Contains("/bil/", StringComparison.OrdinalIgnoreCase))
+                    else if (host.Contains("nextembed"))
                     {
-                        await ProcessGencitPlayerAsync(pUrl, url, dubMap, cancellationToken);
+                        await ProcessNextEmbedPlayerAsync(pUrl, url, dubMap, cancellationToken);
                     }
                 }
                 catch (Exception ex)
@@ -496,51 +501,165 @@ namespace UniversalDownloader.Services
 
                 if (root.TryGetProperty("all", out var allEl) && allEl.ValueKind == JsonValueKind.Object)
                 {
-                    foreach (var seasonProp in allEl.EnumerateObject())
+                    bool isMovie = (root.TryGetProperty("type", out var typeProp) && typeProp.GetString() == "movie") ||
+                                   allEl.TryGetProperty("theatrical", out _) ||
+                                   allEl.TryGetProperty("directors", out _);
+
+                    if (isMovie)
                     {
-                        if (!int.TryParse(seasonProp.Name, out int seasonNum)) continue;
-                        if (seasonProp.Value.ValueKind != JsonValueKind.Object) continue;
-
-                        foreach (var epProp in seasonProp.Value.EnumerateObject())
+                        foreach (var categoryProp in allEl.EnumerateObject()) // "theatrical", "directors", etc.
                         {
-                            if (!int.TryParse(epProp.Name, out int epNum)) continue;
-                            if (epProp.Value.ValueKind != JsonValueKind.Object) continue;
+                            if (categoryProp.Value.ValueKind != JsonValueKind.Object) continue;
+                            bool isDirectors = categoryProp.Name.Equals("directors", StringComparison.OrdinalIgnoreCase);
 
-                            foreach (var transProp in epProp.Value.EnumerateObject())
+                            foreach (var transGroup in categoryProp.Value.EnumerateObject()) // "t34", "t87", etc.
                             {
-                                string transName = "Субтитры";
-                                string transId = transProp.Name.TrimStart('t');
-                                if (transProp.Value.TryGetProperty("translation", out var tNameProp))
+                                if (transGroup.Value.ValueKind != JsonValueKind.Object) continue;
+                                string transId = transGroup.Name.TrimStart('t');
+
+                                foreach (var qProp in transGroup.Value.EnumerateObject()) // "WEB-DL", "BDRip", etc.
                                 {
-                                    string val = tNameProp.GetString()?.Trim() ?? "";
-                                    if (!string.IsNullOrWhiteSpace(val)) transName = val;
+                                    var qObj = qProp.Value;
+                                    if (qObj.ValueKind != JsonValueKind.Object) continue;
+
+                                    string transName = "Субтитры";
+                                    if (qObj.TryGetProperty("translation", out var tProp))
+                                    {
+                                        string? s = tProp.GetString()?.Trim();
+                                        if (!string.IsNullOrWhiteSpace(s)) transName = s;
+                                    }
+
+                                    int uhd = 0;
+                                    if (qObj.TryGetProperty("uhd", out var uhdProp) && uhdProp.TryGetInt32(out int uVal))
+                                    {
+                                        uhd = uVal;
+                                    }
+
+                                    string quality = qProp.Name;
+                                    if (qObj.TryGetProperty("quality", out var qNameProp) && !string.IsNullOrWhiteSpace(qNameProp.GetString()))
+                                    {
+                                        quality = qNameProp.GetString()!;
+                                    }
+
+                                    string displayName = uhd == 1 && !transName.Contains("4K", StringComparison.OrdinalIgnoreCase)
+                                        ? $"{transName} 4K"
+                                        : transName;
+
+                                    if (isDirectors && !displayName.Contains("Режиссер", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        displayName += " (Режиссерская версия)";
+                                    }
+
+                                    string epAllohaUrl = $"{uri.Scheme}://{uri.Authority}/?token_movie={tokenMovie}&token={token}&translation={transId}&only_translation={transId}&directors_cut={(isDirectors ? 1 : 0)}";
+
+                                    var player = new AnimePlayerInfo
+                                    {
+                                        PlayerName = "Alloha",
+                                        Quality = uhd == 1 ? "4K" : (quality.Contains("BDRip") || quality.Contains("WEB-DL") ? "1080p" : quality),
+                                        SeasonNumber = 1,
+                                        EpisodeNumber = 1,
+                                        IframeUrl = epAllohaUrl,
+                                        AudioTrackName = displayName
+                                    };
+
+                                    var episode = new AnimeEpisodeInfo
+                                    {
+                                        SeasonNumber = 1,
+                                        SeasonTitle = "Фильм",
+                                        EpisodeNumber = 1,
+                                        Title = "Фильм",
+                                        BestQualityText = player.Quality,
+                                        BestPlayerName = "Alloha",
+                                        SelectedPlayer = player,
+                                        Players = new List<AnimePlayerInfo> { player }
+                                    };
+
+                                    dubMap.GetOrAdd(displayName, _ => new List<AnimeEpisodeInfo>()).Add(episode);
                                 }
+                            }
+                        }
 
-                                string epAllohaUrl = $"{uri.Scheme}://{uri.Authority}/?token_movie={tokenMovie}&token={token}&season={seasonNum}&episode={epNum}&translation={transId}&only_translation={transId}&directors_cut=1";
+                        if (dubMap.IsEmpty && root.TryGetProperty("active", out var activeEl) && activeEl.ValueKind == JsonValueKind.Object)
+                        {
+                            string transName = activeEl.TryGetProperty("translation", out var atProp) ? atProp.GetString() ?? "Оригинал" : "Оригинал";
+                            string transId = activeEl.TryGetProperty("id_translation", out var tidProp) ? tidProp.ToString() : "";
+                            int uhd = activeEl.TryGetProperty("uhd", out var auhd) && auhd.TryGetInt32(out int au) ? au : 0;
+                            string displayName = uhd == 1 ? $"{transName} 4K" : transName;
 
-                                var player = new AnimePlayerInfo
+                            string epAllohaUrl = $"{uri.Scheme}://{uri.Authority}/?token_movie={tokenMovie}&token={token}&translation={transId}&only_translation={transId}";
+                            var player = new AnimePlayerInfo
+                            {
+                                PlayerName = "Alloha",
+                                Quality = uhd == 1 ? "4K" : "1080p",
+                                SeasonNumber = 1,
+                                EpisodeNumber = 1,
+                                IframeUrl = epAllohaUrl,
+                                AudioTrackName = displayName
+                            };
+
+                            var episode = new AnimeEpisodeInfo
+                            {
+                                SeasonNumber = 1,
+                                SeasonTitle = "Фильм",
+                                EpisodeNumber = 1,
+                                Title = "Фильм",
+                                BestQualityText = player.Quality,
+                                BestPlayerName = "Alloha",
+                                SelectedPlayer = player,
+                                Players = new List<AnimePlayerInfo> { player }
+                            };
+
+                            dubMap.GetOrAdd(displayName, _ => new List<AnimeEpisodeInfo>()).Add(episode);
+                        }
+                    }
+                    else
+                    {
+                        foreach (var seasonProp in allEl.EnumerateObject())
+                        {
+                            if (!int.TryParse(seasonProp.Name, out int seasonNum)) continue;
+                            if (seasonProp.Value.ValueKind != JsonValueKind.Object) continue;
+
+                            foreach (var epProp in seasonProp.Value.EnumerateObject())
+                            {
+                                if (!int.TryParse(epProp.Name, out int epNum)) continue;
+                                if (epProp.Value.ValueKind != JsonValueKind.Object) continue;
+
+                                foreach (var transProp in epProp.Value.EnumerateObject())
                                 {
-                                    PlayerName = "Alloha",
-                                    Quality = "1080p",
-                                    SeasonNumber = seasonNum,
-                                    EpisodeNumber = epNum,
-                                    IframeUrl = epAllohaUrl,
-                                    AudioTrackName = transName
-                                };
+                                    string transName = "Субтитры";
+                                    string transId = transProp.Name.TrimStart('t');
+                                    if (transProp.Value.TryGetProperty("translation", out var tNameProp))
+                                    {
+                                        string val = tNameProp.GetString()?.Trim() ?? "";
+                                        if (!string.IsNullOrWhiteSpace(val)) transName = val;
+                                    }
 
-                                var episode = new AnimeEpisodeInfo
-                                {
-                                    SeasonNumber = seasonNum,
-                                    SeasonTitle = $"Сезон {seasonNum}",
-                                    EpisodeNumber = epNum,
-                                    Title = $"Серия {epNum}",
-                                    BestQualityText = "1080p",
-                                    BestPlayerName = "Alloha",
-                                    SelectedPlayer = player,
-                                    Players = new List<AnimePlayerInfo> { player }
-                                };
+                                    string epAllohaUrl = $"{uri.Scheme}://{uri.Authority}/?token_movie={tokenMovie}&token={token}&season={seasonNum}&episode={epNum}&translation={transId}&only_translation={transId}&directors_cut=1";
 
-                                dubMap.GetOrAdd(transName, _ => new List<AnimeEpisodeInfo>()).Add(episode);
+                                    var player = new AnimePlayerInfo
+                                    {
+                                        PlayerName = "Alloha",
+                                        Quality = "1080p",
+                                        SeasonNumber = seasonNum,
+                                        EpisodeNumber = epNum,
+                                        IframeUrl = epAllohaUrl,
+                                        AudioTrackName = transName
+                                    };
+
+                                    var episode = new AnimeEpisodeInfo
+                                    {
+                                        SeasonNumber = seasonNum,
+                                        SeasonTitle = $"Сезон {seasonNum}",
+                                        EpisodeNumber = epNum,
+                                        Title = $"Серия {epNum}",
+                                        BestQualityText = "1080p",
+                                        BestPlayerName = "Alloha",
+                                        SelectedPlayer = player,
+                                        Players = new List<AnimePlayerInfo> { player }
+                                    };
+
+                                    dubMap.GetOrAdd(transName, _ => new List<AnimeEpisodeInfo>()).Add(episode);
+                                }
                             }
                         }
                     }
@@ -585,13 +704,16 @@ namespace UniversalDownloader.Services
                 }
 
                 // 2. Playlist serial list (seasons & episodes)
-                if (root.TryGetProperty("playlist", out var plEl) &&
-                    plEl.TryGetProperty("serial", out var serialEl) &&
-                    serialEl.TryGetProperty("list", out var listEl) &&
-                    listEl.ValueKind == JsonValueKind.Array)
+                bool hasSerial = root.TryGetProperty("playlist", out var plEl) &&
+                                 plEl.TryGetProperty("serial", out var serialEl) &&
+                                 serialEl.TryGetProperty("list", out var listEl) &&
+                                 listEl.ValueKind == JsonValueKind.Array &&
+                                 listEl.GetArrayLength() > 0;
+
+                if (hasSerial && plEl.TryGetProperty("serial", out var sEl) && sEl.TryGetProperty("list", out var lEl))
                 {
                     int seasonIdx = 1;
-                    foreach (var seasonArr in listEl.EnumerateArray())
+                    foreach (var seasonArr in lEl.EnumerateArray())
                     {
                         int currentSeasonNum = seasonIdx++;
                         if (seasonArr.ValueKind != JsonValueKind.Array) continue;
@@ -636,6 +758,76 @@ namespace UniversalDownloader.Services
                                 }
                             }
                         }
+                    }
+                }
+                else
+                {
+                    // Movie mode in Gencit
+                    if (voicesMap.Count > 0)
+                    {
+                        foreach (var (voiceId, voiceName) in voicesMap)
+                        {
+                            string epGencitUrl = !string.IsNullOrWhiteSpace(bilId)
+                                ? $"https://gencit.info/bil/{bilId}?voice={voiceId}"
+                                : playerUrl;
+
+                            var player = new AnimePlayerInfo
+                            {
+                                PlayerName = "Gencit",
+                                Quality = "720p",
+                                SeasonNumber = 1,
+                                EpisodeNumber = 1,
+                                IframeUrl = epGencitUrl,
+                                AudioTrackName = voiceName
+                            };
+
+                            var episode = new AnimeEpisodeInfo
+                            {
+                                SeasonNumber = 1,
+                                SeasonTitle = "Фильм",
+                                EpisodeNumber = 1,
+                                Title = "Фильм",
+                                BestQualityText = "720p",
+                                BestPlayerName = "Gencit",
+                                SelectedPlayer = player,
+                                Players = new List<AnimePlayerInfo> { player }
+                            };
+
+                            dubMap.GetOrAdd(voiceName, _ => new List<AnimeEpisodeInfo>()).Add(episode);
+                        }
+                    }
+                    else
+                    {
+                        string? directVideo = null;
+                        if (root.TryGetProperty("config", out var cfgEl) && cfgEl.TryGetProperty("video", out var vProp))
+                        {
+                            directVideo = vProp.GetString()?.Replace("\\/", "/");
+                        }
+
+                        var player = new AnimePlayerInfo
+                        {
+                            PlayerName = "Gencit",
+                            Quality = "720p",
+                            SeasonNumber = 1,
+                            EpisodeNumber = 1,
+                            StreamUrl = directVideo ?? "",
+                            IframeUrl = playerUrl,
+                            AudioTrackName = "Gencit"
+                        };
+
+                        var episode = new AnimeEpisodeInfo
+                        {
+                            SeasonNumber = 1,
+                            SeasonTitle = "Фильм",
+                            EpisodeNumber = 1,
+                            Title = "Фильм",
+                            BestQualityText = "720p",
+                            BestPlayerName = "Gencit",
+                            SelectedPlayer = player,
+                            Players = new List<AnimePlayerInfo> { player }
+                        };
+
+                        dubMap.GetOrAdd("Gencit", _ => new List<AnimeEpisodeInfo>()).Add(episode);
                     }
                 }
             }

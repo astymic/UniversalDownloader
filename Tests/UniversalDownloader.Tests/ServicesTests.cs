@@ -999,14 +999,29 @@ namespace UniversalDownloader.Tests
         }
 
         [Fact]
-        public void NewDeafService_ExtractBalancedJson_ExtractsCorrectly()
+        public async Task NewDeafService_FetchMovieAndExtractDubs_WorksLive()
         {
-            string sample = "prefix makePlayer({ playlist: { seasons: [{\"season\": 1, \"title\": \"Season \\\"One\\\"\"}, {\"season\": 2}] }, other: 123 }); suffix";
-            string? extracted = NewDeafService.ExtractBalancedJson(sample, "seasons");
-            Assert.NotNull(extracted);
-            Assert.StartsWith("[", extracted);
-            Assert.EndsWith("]", extracted);
-            Assert.Contains("\"Season \\\"One\\\"\"", extracted);
+            var service = new NewDeafService();
+            string movieUrl = "https://17oct.newdeaf.co/film/13634-chuzhie-sredi-nas-1988-subtitry.html";
+            var movie = await service.FetchSeriesAsync(movieUrl);
+            Assert.NotNull(movie);
+            Assert.Contains("Чужие среди нас", movie.Title);
+            Assert.True(movie.IsMovie, "Should be recognized as a movie");
+            Assert.NotEmpty(movie.Dubs);
+
+            // Verify voices like "СТС", "Живов", "Горчаков", "Профессиональный многоголосый", "Субтитры"
+            var dubNames = movie.Dubs.Select(d => d.Name).ToList();
+            Assert.Contains(dubNames, n => n.Contains("СТС"));
+            Assert.Contains(dubNames, n => n.Contains("Живов"));
+            Assert.Contains(dubNames, n => n.Contains("Горчаков"));
+            Assert.Contains(dubNames, n => n.Contains("Субтитры"));
+
+            // Verify each dub has 1 episode and has players
+            foreach (var dub in movie.Dubs)
+            {
+                Assert.Single(dub.Episodes);
+                Assert.NotEmpty(dub.Episodes[0].Players);
+            }
         }
 
         [Fact]
@@ -1020,6 +1035,13 @@ namespace UniversalDownloader.Tests
             Assert.False(string.IsNullOrWhiteSpace(series.Title));
             Assert.NotEmpty(series.Dubs);
 
+            // Verify multiple dubs extracted (AniDUB, DreamCast, FanVox, Amanogawa, Субтитры, etc.)
+            Assert.True(series.Dubs.Count >= 8, $"Expected at least 8 dubs, but found {series.Dubs.Count}");
+            var dubNames = series.Dubs.Select(d => d.Name).ToList();
+            Assert.Contains(dubNames, n => n.Contains("DreamCast"));
+            Assert.Contains(dubNames, n => n.Contains("AniDUB"));
+            Assert.Contains(dubNames, n => n.Contains("Субтитры"));
+
             // Verify that episodes have players populated
             var firstDub = series.Dubs[0];
             Assert.NotEmpty(firstDub.Episodes);
@@ -1030,7 +1052,7 @@ namespace UniversalDownloader.Tests
             // Test multi-player fallback resolution
             var (streamUrl, usedPlayer) = await service.ResolveEpisodeDownloadUrlAsync(firstEp, testUrl);
             Assert.True(streamUrl != null && streamUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase), 
-                $"streamUrl was '{streamUrl ?? "null"}', usedPlayer was '{usedPlayer?.PlayerName ?? "null"}', firstEp has {firstEp.Players.Count} players: {string.Join(", ", firstEp.Players.Select(p => p.PlayerName + " [" + p.StreamUrl + " | " + p.IframeUrl + "]"))}");
+                $"streamUrl was '{streamUrl ?? "null"}', usedPlayer was '{usedPlayer?.PlayerName ?? "null"}'");
         }
     }
 }
