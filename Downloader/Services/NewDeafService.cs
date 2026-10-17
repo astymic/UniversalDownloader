@@ -338,7 +338,9 @@ namespace UniversalDownloader.Services
             string? html = await FetchPageHtmlAsync(playerUrl, pageReferer, cancellationToken);
             if (string.IsNullOrWhiteSpace(html)) return;
 
-            string? seasonsJson = ExtractBalancedJson(html, "seasons");
+            string? seasonsJson = ExtractBalancedJson(html, "seasons:") 
+                               ?? ExtractBalancedJson(html, "\"seasons\":") 
+                               ?? ExtractBalancedJson(html, "seasons");
             if (string.IsNullOrWhiteSpace(seasonsJson))
             {
                 // Fallback for single movie: look for hls or file in makePlayer
@@ -799,9 +801,16 @@ namespace UniversalDownloader.Services
                     else
                     {
                         string? directVideo = null;
-                        if (root.TryGetProperty("config", out var cfgEl) && cfgEl.TryGetProperty("video", out var vProp))
+                        if (root.TryGetProperty("config", out var cfgEl))
                         {
-                            directVideo = vProp.GetString()?.Replace("\\/", "/");
+                            if (cfgEl.TryGetProperty("h", out var hProp))
+                            {
+                                directVideo = DecodeGencitH(hProp.GetString() ?? "");
+                            }
+                            if (string.IsNullOrWhiteSpace(directVideo) && cfgEl.TryGetProperty("video", out var vProp))
+                            {
+                                directVideo = vProp.GetString()?.Replace("\\/", "/");
+                            }
                         }
 
                         var player = new AnimePlayerInfo
@@ -854,11 +863,11 @@ namespace UniversalDownloader.Services
                 }
             }
 
-            // Fallback order: NextEmbed -> Alloha -> Gencit -> Other
+            // Fallback order: NextEmbed -> Gencit -> Alloha -> Other
             var sortedPlayers = episode.Players
                 .OrderBy(p => p.PlayerName.Contains("NextEmbed", StringComparison.OrdinalIgnoreCase) ? 0 :
-                              p.PlayerName.Contains("Alloha", StringComparison.OrdinalIgnoreCase) ? 1 :
-                              p.PlayerName.Contains("Gencit", StringComparison.OrdinalIgnoreCase) ? 2 : 3)
+                              p.PlayerName.Contains("Gencit", StringComparison.OrdinalIgnoreCase) ? 1 :
+                              p.PlayerName.Contains("Alloha", StringComparison.OrdinalIgnoreCase) ? 2 : 3)
                 .ToList();
 
             foreach (var player in sortedPlayers)
@@ -875,6 +884,42 @@ namespace UniversalDownloader.Services
                                 return (player.StreamUrl, player);
                             }
                             Debug.WriteLine($"[NewDeafService] NextEmbed stream unreachable, trying fallback for ep {episode.EpisodeNumber}");
+                        }
+                    }
+                    else if (player.PlayerName.Contains("Gencit", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string? streamUrl = player.StreamUrl;
+                        if (string.IsNullOrWhiteSpace(streamUrl) && !string.IsNullOrWhiteSpace(player.IframeUrl))
+                        {
+                            string? gencitHtml = await FetchPageHtmlAsync(player.IframeUrl, pageReferer, cancellationToken);
+                            if (!string.IsNullOrWhiteSpace(gencitHtml))
+                            {
+                                var hMatch = Regex.Match(gencitHtml, @"[""']h[""']\s*:\s*[""']([^""']+)[""']");
+                                if (hMatch.Success)
+                                {
+                                    streamUrl = DecodeGencitH(hMatch.Groups[1].Value);
+                                }
+
+                                if (string.IsNullOrWhiteSpace(streamUrl))
+                                {
+                                    var match = Regex.Match(gencitHtml, @"[""']video[""']\s*:\s*[""']([^""']+)[""']");
+                                    if (match.Success)
+                                    {
+                                        streamUrl = match.Groups[1].Value.Replace("\\/", "/");
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(streamUrl))
+                        {
+                            bool reachable = await IsStreamReachableAsync(streamUrl);
+                            if (reachable)
+                            {
+                                player.StreamUrl = streamUrl;
+                                return (streamUrl, player);
+                            }
+                            Debug.WriteLine($"[NewDeafService] Gencit stream unreachable, trying fallback for ep {episode.EpisodeNumber}");
                         }
                     }
                     else if (player.PlayerName.Contains("Alloha", StringComparison.OrdinalIgnoreCase))
@@ -894,33 +939,6 @@ namespace UniversalDownloader.Services
                             Debug.WriteLine($"[NewDeafService] Alloha stream unreachable or failed, trying fallback for ep {episode.EpisodeNumber}");
                         }
                     }
-                    else if (player.PlayerName.Contains("Gencit", StringComparison.OrdinalIgnoreCase))
-                    {
-                        string streamUrl = player.StreamUrl;
-                        if (string.IsNullOrWhiteSpace(streamUrl) && !string.IsNullOrWhiteSpace(player.IframeUrl))
-                        {
-                            string? gencitHtml = await FetchPageHtmlAsync(player.IframeUrl, pageReferer, cancellationToken);
-                            if (!string.IsNullOrWhiteSpace(gencitHtml))
-                            {
-                                var match = Regex.Match(gencitHtml, @"[""']video[""']\s*:\s*[""']([^""']+)[""']");
-                                if (match.Success)
-                                {
-                                    streamUrl = match.Groups[1].Value.Replace("\\/", "/");
-                                }
-                            }
-                        }
-
-                        if (!string.IsNullOrWhiteSpace(streamUrl))
-                        {
-                            bool reachable = await IsStreamReachableAsync(streamUrl);
-                            if (reachable)
-                            {
-                                player.StreamUrl = streamUrl;
-                                return (streamUrl, player);
-                            }
-                            Debug.WriteLine($"[NewDeafService] Gencit stream unreachable (blocked CDN?), trying fallback for ep {episode.EpisodeNumber}");
-                        }
-                    }
                 }
                 catch (Exception ex)
                 {
@@ -928,15 +946,46 @@ namespace UniversalDownloader.Services
                 }
             }
 
-            // If reachability tests failed (e.g. offline / DNS issues), return first available stream URL
-            var fallback = sortedPlayers.FirstOrDefault(p => !string.IsNullOrWhiteSpace(p.StreamUrl))
-                        ?? sortedPlayers.FirstOrDefault(p => !string.IsNullOrWhiteSpace(p.IframeUrl));
+            // Only return a direct media stream URL (never an iframe webpage URL!)
+            var fallback = sortedPlayers.FirstOrDefault(p => !string.IsNullOrWhiteSpace(p.StreamUrl) &&
+                (p.StreamUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) || p.StreamUrl.Contains(".mp4", StringComparison.OrdinalIgnoreCase)));
 
-            string? fallbackUrl = !string.IsNullOrWhiteSpace(fallback?.StreamUrl)
-                ? fallback.StreamUrl
-                : fallback?.IframeUrl;
+            return (fallback?.StreamUrl, fallback);
+        }
 
-            return (fallbackUrl, fallback);
+        private static readonly byte[] GencitKey = Convert.FromBase64String("eHUwdktUTDR3SkJ1VTJqNw=="); // "xu0vKTL4wJBuU2j7"
+
+        public static string? DecodeGencitH(string h)
+        {
+            if (string.IsNullOrWhiteSpace(h)) return null;
+            try
+            {
+                int pad = h.Length % 4;
+                if (pad > 0)
+                {
+                    h += new string('=', 4 - pad);
+                }
+                string base64 = h.Replace('-', '+').Replace('_', '/');
+                byte[] raw = Convert.FromBase64String(base64);
+
+                byte[] result = new byte[raw.Length];
+                for (int i = 0; i < raw.Length; i++)
+                {
+                    result[i] = (byte)(raw[i] ^ GencitKey[i % GencitKey.Length]);
+                }
+
+                string url = Encoding.UTF8.GetString(result);
+                if (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || 
+                    url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                {
+                    return url;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[NewDeafService] Error decoding Gencit 'h': {ex.Message}");
+            }
+            return null;
         }
 
         public static async Task<bool> IsStreamReachableAsync(string url, int timeoutMs = 3000)
@@ -946,6 +995,13 @@ namespace UniversalDownloader.Services
                 using var cts = new CancellationTokenSource(timeoutMs);
                 using var req = new HttpRequestMessage(HttpMethod.Get, url);
                 req.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
+                if (url.Contains("ceramet.net", StringComparison.OrdinalIgnoreCase) ||
+                    url.Contains("flintraxvk", StringComparison.OrdinalIgnoreCase) ||
+                    url.Contains("gencit", StringComparison.OrdinalIgnoreCase))
+                {
+                    req.Headers.TryAddWithoutValidation("Referer", "https://gencit.info/");
+                    req.Headers.TryAddWithoutValidation("Origin", "https://gencit.info");
+                }
 
                 using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
                 return (int)resp.StatusCode >= 200 && (int)resp.StatusCode < 400;

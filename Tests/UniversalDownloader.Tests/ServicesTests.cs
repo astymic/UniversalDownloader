@@ -1054,6 +1054,17 @@ namespace UniversalDownloader.Tests
             Assert.True(streamUrl != null && streamUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase), 
                 $"streamUrl was '{streamUrl ?? "null"}', usedPlayer was '{usedPlayer?.PlayerName ?? "null"}'");
         }
+
+        [Fact]
+        public void NewDeafService_DecodeGencitH_SuccessfullyDecodesUrl()
+        {
+            string sampleH = "EAFEBjhuYxsULzAUOFceGRYQRFkzexp3B3J2QBYFGFZJWG8pMmYufUR8dhJ6A10OSkcETn9iehtBendCZwVFXhYRVQ5lOX9BTw";
+            string? decodedUrl = NewDeafService.DecodeGencitH(sampleH);
+
+            Assert.NotNull(decodedUrl);
+            Assert.StartsWith("https://ceramet.net/", decodedUrl, StringComparison.OrdinalIgnoreCase);
+            Assert.EndsWith("index.m3u8", decodedUrl, StringComparison.OrdinalIgnoreCase);
+        }
     }
 }
 

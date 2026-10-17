@@ -1325,6 +1325,7 @@ namespace UniversalDownloader.Services
             if (string.IsNullOrWhiteSpace(url)) return;
 
             if (url.Contains("interkh.com", StringComparison.OrdinalIgnoreCase) ||
+                url.Contains("nextembed", StringComparison.OrdinalIgnoreCase) ||
                 url.Contains("ortified.ws", StringComparison.OrdinalIgnoreCase) ||
                 url.Contains("cinemar.cc", StringComparison.OrdinalIgnoreCase) ||
                 url.Contains("showvid.ws", StringComparison.OrdinalIgnoreCase))
@@ -1332,9 +1333,20 @@ namespace UniversalDownloader.Services
                 psi.ArgumentList.Add("--user-agent");
                 psi.ArgumentList.Add("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
                 psi.ArgumentList.Add("--referer");
-                psi.ArgumentList.Add("https://api.ortified.ws/");
+                psi.ArgumentList.Add("https://api.nextembed.ws/");
                 psi.ArgumentList.Add("--add-header");
-                psi.ArgumentList.Add("Origin:https://api.ortified.ws");
+                psi.ArgumentList.Add("Origin:https://api.nextembed.ws");
+            }
+            else if (url.Contains("ceramet.net", StringComparison.OrdinalIgnoreCase) ||
+                     url.Contains("flintraxvk", StringComparison.OrdinalIgnoreCase) ||
+                     url.Contains("gencit", StringComparison.OrdinalIgnoreCase))
+            {
+                psi.ArgumentList.Add("--user-agent");
+                psi.ArgumentList.Add("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
+                psi.ArgumentList.Add("--referer");
+                psi.ArgumentList.Add("https://gencit.info/");
+                psi.ArgumentList.Add("--add-header");
+                psi.ArgumentList.Add("Origin:https://gencit.info");
             }
             else if (url.Contains("vkvideo.cloud", StringComparison.OrdinalIgnoreCase) ||
                      url.Contains("allplay", StringComparison.OrdinalIgnoreCase) ||

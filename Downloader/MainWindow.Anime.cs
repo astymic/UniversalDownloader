@@ -414,11 +414,26 @@ namespace UniversalDownloader
                     }
                 }
 
-                if (string.IsNullOrWhiteSpace(resolvedUrl))
+                if (_currentAnimeSeries.SourceService == "NewDeaf")
                 {
-                    resolvedUrl = !string.IsNullOrWhiteSpace(rawUrl) 
-                        ? rawUrl 
-                        : _currentAnimeSeries.Slug;
+                    if (string.IsNullOrWhiteSpace(resolvedUrl) || 
+                        resolvedUrl.Contains("gencit.info", StringComparison.OrdinalIgnoreCase) ||
+                        resolvedUrl.Contains("cdnlbox", StringComparison.OrdinalIgnoreCase) ||
+                        resolvedUrl.Contains("alloha", StringComparison.OrdinalIgnoreCase) ||
+                        resolvedUrl.Contains("ashdi", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Debug.WriteLine($"[AnimeDownload] Stream not found or unplayable for '{itemTitle}'");
+                        continue;
+                    }
+                }
+                else
+                {
+                    if (string.IsNullOrWhiteSpace(resolvedUrl))
+                    {
+                        resolvedUrl = !string.IsNullOrWhiteSpace(rawUrl) 
+                            ? rawUrl 
+                            : _currentAnimeSeries.Slug;
+                    }
                 }
 
                 string formatCode = playerToUse?.FormatCode ?? "bestvideo+bestaudio/best";
@@ -432,12 +447,6 @@ namespace UniversalDownloader
                     {
                         formatCode = "bestvideo+bestaudio[language^=en]/bestvideo+bestaudio[format_id*=eng]/bestvideo+bestaudio/best";
                     }
-                    else if (dubName.Contains("Рус", StringComparison.OrdinalIgnoreCase) ||
-                             dubName.Contains("Дубл", StringComparison.OrdinalIgnoreCase) ||
-                             dubName.Contains("Rus", StringComparison.OrdinalIgnoreCase))
-                    {
-                        formatCode = "bestvideo+bestaudio[language^=ru]/bestvideo+bestaudio[format_id*=rus]/bestvideo+bestaudio/best";
-                    }
                     else if (dubName.Contains("Укр", StringComparison.OrdinalIgnoreCase) ||
                              dubName.Contains("Ukr", StringComparison.OrdinalIgnoreCase))
                     {
@@ -447,6 +456,11 @@ namespace UniversalDownloader
                              dubName.Contains("Jap", StringComparison.OrdinalIgnoreCase))
                     {
                         formatCode = "bestvideo+bestaudio[language^=ja]/bestvideo+bestaudio[format_id*=jap]/bestvideo+bestaudio/best";
+                    }
+                    else
+                    {
+                        string cleanStudio = SanitizeName(dubName).ToLowerInvariant();
+                        formatCode = $"bestvideo+bestaudio[format_id*={cleanStudio}]/bestvideo+bestaudio[language^=ru]/bestvideo+bestaudio[format_id*=rus]/bestvideo+bestaudio/best";
                     }
                 }
 
@@ -464,6 +478,12 @@ namespace UniversalDownloader
 
                 _queueManager.Enqueue(qItem);
                 enqueuedCount++;
+            }
+
+            if (enqueuedCount == 0)
+            {
+                ShowToast("Не удалось получить прямую ссылку на видеопоток. Возможно, плеер недоступен или заблокирован.");
+                return;
             }
 
             string label = _currentAnimeSeries.IsMovie ? "Фильм добавлен в очередь! 🎬" : $"Добавлено в очередь: {enqueuedCount} серий! 🎬";
