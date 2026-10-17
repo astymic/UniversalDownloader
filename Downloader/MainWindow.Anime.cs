@@ -509,7 +509,7 @@ namespace UniversalDownloader
                 {
                     if (AnimeDrawerFallbackText != null)
                     {
-                        AnimeDrawerFallbackText.Text = "❌ Видеопоток недоступен (плеер вернул 404: контент удален на сервере источника)";
+                        AnimeDrawerFallbackText.Text = "❌ Видеопоток недоступен на сервере источника (Alloha CDN: контент заблокирован или временно недоступен).\nПопробуйте другую озвучку или альтернативный источник.";
                         AnimeDrawerFallbackText.Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(244, 63, 94));
                     }
                     if (AnimeDownloadSelectedButton != null)
@@ -517,11 +517,7 @@ namespace UniversalDownloader
                         AnimeDownloadSelectedButton.Content = "❌ Поток недоступен на сервере";
                         AnimeDownloadSelectedButton.IsEnabled = true;
                     }
-                    System.Windows.MessageBox.Show(
-                        "К сожалению, видеопоток недоступен на сервере источника (Alloha CDN: контент удален или заблокирован правообладателем).\n\nПопробуйте другую озвучку или альтернативный источник.",
-                        "Видеофайл не найден (404)",
-                        System.Windows.MessageBoxButton.OK,
-                        System.Windows.MessageBoxImage.Warning);
+                    ShowToast("❌ Видеофайл не найден (404 на сервере источника)");
                     return;
                 }
 

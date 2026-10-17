@@ -21,7 +21,8 @@ namespace UniversalDownloader.Services
     {
         private static readonly HttpClient _httpClient = new HttpClient(new HttpClientHandler
         {
-            AutomaticDecompression = System.Net.DecompressionMethods.All
+            AutomaticDecompression = System.Net.DecompressionMethods.All,
+            ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
         })
         {
             Timeout = TimeSpan.FromSeconds(15)
@@ -96,7 +97,9 @@ namespace UniversalDownloader.Services
                         {
                             code = code.Replace("var DW=", "var DW = window.__DW = ");
                             code = code.Replace("function a8(aS){", "window.__a8 = a8; function a8(aS){");
+                            code = code.Replace("function eR(em){", "window.__eR = eR; function eR(em){");
                             code = code.Replace("var wv,", "window.__setWv = function(v) { wv = v; }; window.__getWv = function() { return wv; }; var wv,");
+                            code = code.Replace("var gT,gG=", "window.__calcBorth = function(fp, vp) { var z = vp || gz; var eL = eh(ev(z, gG), gG); return fp + '|' + eu(eL, gG); }; var gT = '" + KnownFingerprint + "', gG=");
                         }
 
                         _scriptCache[fullSrc] = code;
@@ -155,7 +158,7 @@ namespace UniversalDownloader.Services
                     });
                 }));
 
-                string polyfill = GetPolyfillScript(viewportiContent, allohaUrl);
+                string polyfill = GetPolyfillScript(viewportiContent, allohaUrl, referer);
                 engine.Execute(polyfill);
                 engine.Execute(inlineCode);
                 engine.Execute("if (typeof config !== 'undefined' && config.ads) { config.ads.enabled = false; }");
@@ -175,8 +178,12 @@ namespace UniversalDownloader.Services
                         window.__setWv('" + KnownFingerprint + @"');
                     }
 
-                    if (typeof window.__a8 === 'function' && typeof fileList !== 'undefined' && fileList.active) {
-                        try { window.__a8(fileList.active.id, true); } catch(e) {}
+                    var isSeries = typeof fileList !== 'undefined' && fileList && fileList.type !== 'movie';
+                    if (typeof window.__a8 === 'function' && typeof fileList !== 'undefined' && fileList && fileList.active) {
+                        try { window.__a8(fileList.active.id, isSeries); } catch(e) {}
+                    }
+                    if (typeof window.__eR === 'function' && typeof fileList !== 'undefined' && fileList && fileList.active) {
+                        try { window.__eR(fileList.active.id, isSeries); } catch(e) {}
                     }
                     runTimers(50);
 
@@ -187,6 +194,60 @@ namespace UniversalDownloader.Services
                         }
                     }
                 ");
+
+                if (string.IsNullOrEmpty(interceptedRespBody))
+                {
+                    try
+                    {
+                        var hasCalcBorth = engine.Evaluate("Boolean(typeof window.__calcBorth === 'function')").Equals(true);
+                        var hasFileList = engine.Evaluate("Boolean(typeof fileList !== 'undefined' && fileList && fileList.active)").Equals(true);
+                        Console.WriteLine($"[AllohaResolverService] hasCalcBorth: {hasCalcBorth}, hasFileList: {hasFileList}");
+                        if (hasCalcBorth && hasFileList)
+                        {
+                            string borthHeader = engine.Evaluate($"window.__calcBorth('{KnownFingerprint}', '{viewportiContent}')")?.ToString() ?? "";
+                            string activeIdStr = engine.Evaluate("fileList.active.id")?.ToString() ?? "";
+                            string tokenStr = engine.Evaluate("typeof userParam !== 'undefined' && userParam.token ? userParam.token : ''")?.ToString() ?? "";
+                            string typeStr = engine.Evaluate("typeof fileList !== 'undefined' && fileList && fileList.type ? fileList.type : 'movie'")?.ToString() ?? "movie";
+                            Console.WriteLine($"[AllohaResolverService] borthHeader len: {borthHeader.Length}, activeId: {activeIdStr}, token: {tokenStr}, type: {typeStr}");
+
+                            if (!string.IsNullOrEmpty(borthHeader) && !string.IsNullOrEmpty(activeIdStr))
+                            {
+                                string category = typeStr == "trailer" ? "trailers" : (typeStr == "serial" ? "serials" : "movies");
+                                string endpoint = $"{baseUri.Scheme}://{baseUri.Authority}/bnsi/{category}/{activeIdStr}";
+                                using var bnsiReq = new HttpRequestMessage(HttpMethod.Post, endpoint);
+                                bnsiReq.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
+                                bnsiReq.Headers.TryAddWithoutValidation("Origin", baseOrigin);
+                                bnsiReq.Headers.TryAddWithoutValidation("Referer", allohaUrl);
+                                bnsiReq.Headers.TryAddWithoutValidation("Borth", borthHeader);
+
+                                var formData = new Dictionary<string, string>
+                                {
+                                    { "token", tokenStr },
+                                    { "av1", "false" },
+                                    { "autoplay", "0" }
+                                };
+                                bnsiReq.Content = new FormUrlEncodedContent(formData);
+
+                                using var bnsiResp = await _httpClient.SendAsync(bnsiReq, cancellationToken);
+                                Console.WriteLine($"[AllohaResolverService] bnsi status: {bnsiResp.StatusCode}");
+                                string bnsiBody = await bnsiResp.Content.ReadAsStringAsync(cancellationToken);
+                                Console.WriteLine($"[AllohaResolverService] bnsi body: {bnsiBody.Substring(0, Math.Min(200, bnsiBody.Length))}");
+                                if (bnsiResp.IsSuccessStatusCode)
+                                {
+                                    if (bnsiBody.Contains("hlsSource"))
+                                    {
+                                        interceptedRespBody = bnsiBody;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[AllohaResolverService] Direct Borth resolution fallback failed: {ex}");
+                        Debug.WriteLine($"[AllohaResolverService] Direct Borth resolution fallback failed: {ex.Message}");
+                    }
+                }
 
                 if (string.IsNullOrEmpty(interceptedRespBody))
                 {
@@ -279,7 +340,7 @@ namespace UniversalDownloader.Services
             return 1;
         }
 
-        private static string GetPolyfillScript(string viewportiContent, string allohaUrl = "https://alloha.yani.tv/")
+        public static string GetPolyfillScript(string viewportiContent, string allohaUrl = "https://alloha.yani.tv/", string? referer = null)
         {
             var uri = new Uri(allohaUrl);
             var origin = $"{uri.Scheme}://{uri.Authority}";
@@ -521,7 +582,7 @@ namespace UniversalDownloader.Services
                     nodeType: 9,
                     readyState: 'complete',
                     defaultView: window,
-                    referrer: 'https://ru.yummyani.me/',
+                    referrer: '" + (!string.IsNullOrWhiteSpace(referer) ? referer.Replace("'", "\\'") : "https://ru.yummyani.me/") + @"',
                     location: null,
                     querySelectorAll: function(sel) {
                         if (sel && sel.indexOf('viewporti') !== -1) return createNodeList([viewportiElem]);
@@ -731,13 +792,13 @@ namespace UniversalDownloader.Services
                     mediaSession: { setActionHandler: function(){} }
                 };
                 var loc = {
-                    href: 'https://alloha.yani.tv/',
-                    origin: 'https://alloha.yani.tv',
-                    protocol: 'https:',
-                    host: 'alloha.yani.tv',
-                    hostname: 'alloha.yani.tv',
-                    pathname: '/',
-                    search: '',
+                    href: '" + allohaUrl.Replace("'", "\\'") + @"',
+                    origin: '" + origin.Replace("'", "\\'") + @"',
+                    protocol: '" + uri.Scheme + @":',
+                    host: '" + host.Replace("'", "\\'") + @"',
+                    hostname: '" + host.Replace("'", "\\'") + @"',
+                    pathname: '" + pathname.Replace("'", "\\'") + @"',
+                    search: '" + search.Replace("'", "\\'") + @"',
                     hash: '',
                     port: '',
                     toString: function() { return this.href; }
@@ -753,6 +814,7 @@ namespace UniversalDownloader.Services
                     var that = this;
                     setTimeout(function() { if (that.onopen) that.onopen(); }, 10);
                 };
+                window.WebSocket = WebSocket;
                 var fetch = function(url, opts) {
                     return Promise.resolve({
                         json: function() { return Promise.resolve({}); },
