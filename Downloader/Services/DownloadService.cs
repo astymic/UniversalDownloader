@@ -727,6 +727,17 @@ namespace UniversalDownloader.Services
 
             url = CleanUrl(url);
 
+            // Alloha/vkvideo.cloud HLS: use ffmpeg directly — yt-dlp's generic extractor gets HTTP 403
+            // because the CDN checks request headers during m3u8 manifest fetch (not just segment fetch).
+            if (!extractAudio && !useTrimming &&
+                (url.Contains("vkvideo.cloud", StringComparison.OrdinalIgnoreCase) ||
+                 url.Contains("cdnlbox", StringComparison.OrdinalIgnoreCase)))
+            {
+                return await DownloadAllohaHlsWithFfmpegAsync(
+                    url, tempDownloadFolder, finalDestinationFolder,
+                    overrideFileName, cancellationToken, progressCallback);
+            }
+
             // If it's a Spotify / search query, prepare multi-attempt search queries
             if (url.StartsWith("ytsearch", StringComparison.OrdinalIgnoreCase))
             {
@@ -1317,6 +1328,170 @@ namespace UniversalDownloader.Services
                     }
                 }
                 catch { }
+            }
+        }
+
+        /// <summary>
+        /// Downloads an Alloha/vkvideo.cloud token-signed HLS stream directly with ffmpeg.
+        /// yt-dlp's generic extractor sends the m3u8 manifest request without the required
+        /// Referer/Origin headers and is rejected with 403. ffmpeg passes -headers to every
+        /// request including the manifest itself, so the CDN accepts it.
+        /// </summary>
+        private async Task<bool> DownloadAllohaHlsWithFfmpegAsync(
+            string url,
+            string tempDownloadFolder,
+            string finalDestinationFolder,
+            string? overrideFileName,
+            CancellationToken cancellationToken,
+            IProgress<DownloadProgressArgs>? progressCallback = null)
+        {
+            void ReportFfmpegProgress(string msg, double pct = 0, bool ind = false)
+            {
+                var args = new DownloadProgressArgs(pct, ind, msg);
+                if (progressCallback != null) progressCallback.Report(args);
+                else ProgressChanged?.Invoke(this, args);
+            }
+
+            if (!_dependencyManager.IsFfmpegReady && !File.Exists(_dependencyManager.FfmpegExecutablePath))
+            {
+                throw new Exception("ffmpeg is not available — cannot download Alloha HLS stream.");
+            }
+
+            string jobTempFolder = Path.Combine(tempDownloadFolder, $"a_{Guid.NewGuid().ToString("N").Substring(0, 8)}");
+            Directory.CreateDirectory(jobTempFolder);
+
+            string safeName = string.IsNullOrWhiteSpace(overrideFileName) ? "movie" : Utilities.SanitizeFileName(overrideFileName);
+            if (safeName.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
+                safeName = Path.GetFileNameWithoutExtension(safeName);
+            // Trim to avoid MAX_PATH issues
+            if (safeName.Length > 60) safeName = safeName.Substring(0, 60).TrimEnd();
+            string outputFile = Path.Combine(jobTempFolder, safeName + ".mp4");
+
+            // ffmpeg requires headers in a single string with \r\n between pairs and terminating \r\n
+            const string ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+            string headers = $"Referer: https://allo.cdnlbox.club/\r\nOrigin: https://allo.cdnlbox.club\r\nUser-Agent: {ua}\r\n";
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = _dependencyManager.FfmpegExecutablePath,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                StandardOutputEncoding = System.Text.Encoding.UTF8,
+                StandardErrorEncoding = System.Text.Encoding.UTF8
+            };
+            psi.ArgumentList.Add("-y");
+            psi.ArgumentList.Add("-headers");
+            psi.ArgumentList.Add(headers);
+            psi.ArgumentList.Add("-i");
+            psi.ArgumentList.Add(url);
+            psi.ArgumentList.Add("-c");
+            psi.ArgumentList.Add("copy");
+            psi.ArgumentList.Add("-bsf:a");
+            psi.ArgumentList.Add("aac_adtstoasc");
+            psi.ArgumentList.Add("-movflags");
+            psi.ArgumentList.Add("+faststart");
+            psi.ArgumentList.Add(outputFile);
+
+            ReportFfmpegProgress("Downloading via ffmpeg...", 0, true);
+
+            var stderrBuf = new System.Text.StringBuilder();
+            double lastPct = 0;
+
+            // Try to get total duration from ffmpeg stderr for progress calculation
+            double totalSeconds = 0;
+
+            try
+            {
+                using (var process = new Process { StartInfo = psi, EnableRaisingEvents = true })
+                {
+                    process.OutputDataReceived += (s, e) => { /* ffmpeg writes to stderr */ };
+                    process.ErrorDataReceived += (s, e) =>
+                    {
+                        if (e.Data == null) return;
+                        stderrBuf.AppendLine(e.Data);
+
+                        // Parse Duration line to get total length
+                        if (totalSeconds == 0)
+                        {
+                            var durMatch = Regex.Match(e.Data, @"Duration:\s*(\d+):(\d+):(\d+\.\d+)");
+                            if (durMatch.Success &&
+                                int.TryParse(durMatch.Groups[1].Value, out int dh) &&
+                                int.TryParse(durMatch.Groups[2].Value, out int dm) &&
+                                double.TryParse(durMatch.Groups[3].Value, System.Globalization.NumberStyles.Any,
+                                    System.Globalization.CultureInfo.InvariantCulture, out double ds))
+                            {
+                                totalSeconds = dh * 3600 + dm * 60 + ds;
+                            }
+                        }
+
+                        // Parse time= progress lines
+                        var timeMatch = Regex.Match(e.Data, @"time=(\d+):(\d+):(\d+\.\d+)");
+                        if (timeMatch.Success &&
+                            int.TryParse(timeMatch.Groups[1].Value, out int th) &&
+                            int.TryParse(timeMatch.Groups[2].Value, out int tm) &&
+                            double.TryParse(timeMatch.Groups[3].Value, System.Globalization.NumberStyles.Any,
+                                System.Globalization.CultureInfo.InvariantCulture, out double ts))
+                        {
+                            double currentSec = th * 3600 + tm * 60 + ts;
+                            double pct = totalSeconds > 0 ? Math.Min(100.0, currentSec / totalSeconds * 100.0) : 0;
+                            if (Math.Abs(pct - lastPct) >= 1.0)
+                            {
+                                lastPct = pct;
+                                var timeSpanC = TimeSpan.FromSeconds(currentSec);
+                                var timeSpanT = TimeSpan.FromSeconds(totalSeconds);
+                                string progressMsg = totalSeconds > 0
+                                    ? $"Downloading: {pct:F1}% ({timeSpanC:mm\\:ss} / {timeSpanT:mm\\:ss})"
+                                    : $"Downloading... ({timeSpanC:mm\\:ss})";
+                                var progressArgs = new DownloadProgressArgs(pct, pct == 0, progressMsg);
+                                if (progressCallback != null) progressCallback.Report(progressArgs);
+                                else ProgressChanged?.Invoke(this, progressArgs);
+                            }
+                        }
+                    };
+
+                    process.Start();
+                    process.BeginOutputReadLine();
+                    process.BeginErrorReadLine();
+
+                    try
+                    {
+                        await process.WaitForExitAsync(cancellationToken);
+                    }
+                    catch (TaskCanceledException)
+                    {
+                        if (!process.HasExited) process.Kill(true);
+                        try { Directory.Delete(jobTempFolder, true); } catch { }
+                        throw new OperationCanceledException();
+                    }
+
+                    if (process.ExitCode != 0)
+                    {
+                        string stderr = stderrBuf.ToString();
+                        Debug.WriteLine($"ffmpeg HLS stderr: {stderr}");
+                        // Extract last meaningful error line
+                        string? errLine = stderr.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                            .LastOrDefault(l => l.Contains("Error") || l.Contains("error") || l.Contains("Invalid") || l.Contains("No such"))?.Trim();
+                        throw new Exception($"ffmpeg exited with code {process.ExitCode}. {errLine ?? ""}".Trim('.', ' '));
+                    }
+                }
+
+                if (!File.Exists(outputFile) || new FileInfo(outputFile).Length < 1024)
+                {
+                    throw new Exception("ffmpeg produced no output file for HLS stream.");
+                }
+
+                ReportFfmpegProgress("Download complete. Saving...", 100, true);
+                CopyToFinalDestinationAndClean(jobTempFolder, finalDestinationFolder, url);
+                return true;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"DownloadAllohaHlsWithFfmpegAsync failed: {ex.Message}");
+                try { Directory.Delete(jobTempFolder, true); } catch { }
+                throw;
             }
         }
 
