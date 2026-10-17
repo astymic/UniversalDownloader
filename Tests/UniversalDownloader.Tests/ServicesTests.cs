@@ -1053,6 +1053,26 @@ namespace UniversalDownloader.Tests
             var (streamUrl, usedPlayer) = await service.ResolveEpisodeDownloadUrlAsync(firstEp, testUrl);
             Assert.True(streamUrl != null && streamUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase), 
                 $"streamUrl was '{streamUrl ?? "null"}', usedPlayer was '{usedPlayer?.PlayerName ?? "null"}'");
+
+            // Verify FormatCode for Subtitles dub targets Japanese audio
+            var subDub = series.Dubs.FirstOrDefault(d => d.Name.Equals("Субтитры", StringComparison.OrdinalIgnoreCase));
+            Assert.NotNull(subDub);
+            var nextEmbedSubPlayer = subDub.Episodes[0].Players.FirstOrDefault(p => p.PlayerName.Contains("NextEmbed"));
+            if (nextEmbedSubPlayer != null)
+            {
+                Assert.NotNull(nextEmbedSubPlayer.FormatCode);
+                Assert.Contains("ja", nextEmbedSubPlayer.FormatCode);
+            }
+
+            // Verify FormatCode for AniLibria targets specific track index
+            var aniLibriaDub = series.Dubs.FirstOrDefault(d => d.Name.Contains("AniLibria", StringComparison.OrdinalIgnoreCase));
+            Assert.NotNull(aniLibriaDub);
+            var nextEmbedAniPlayer = aniLibriaDub.Episodes[0].Players.FirstOrDefault(p => p.PlayerName.Contains("NextEmbed"));
+            if (nextEmbedAniPlayer != null)
+            {
+                Assert.NotNull(nextEmbedAniPlayer.FormatCode);
+                Assert.Contains("format_id$", nextEmbedAniPlayer.FormatCode);
+            }
         }
 
         [Fact]

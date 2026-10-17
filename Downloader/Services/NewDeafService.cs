@@ -204,7 +204,7 @@ namespace UniversalDownloader.Services
                         var best = g.First();
                         // Merge all player options and deduplicate
                         var allPlayers = g.SelectMany(x => x.Players)
-                                          .DistinctBy(p => (p.PlayerName, p.IframeUrl, p.StreamUrl))
+                                          .DistinctBy(p => (p.PlayerName, p.IframeUrl, p.StreamUrl, p.FormatCode))
                                           .ToList();
                         best.Players = allPlayers;
                         best.Subtitles = g.SelectMany(x => x.Subtitles)
@@ -423,16 +423,37 @@ namespace UniversalDownloader.Services
                                 }
                             }
 
-                            // Extract audio voices
+                            // Extract audio voices and their track order indices
                             var audioVoices = new List<string>();
+                            var voiceOrderMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
                             if (epEl.TryGetProperty("audio", out var audioEl) && audioEl.TryGetProperty("names", out var namesEl) && namesEl.ValueKind == JsonValueKind.Array)
                             {
+                                int idx = 0;
                                 foreach (var n in namesEl.EnumerateArray())
                                 {
                                     string aName = n.GetString()?.Trim() ?? "";
-                                    if (!string.IsNullOrWhiteSpace(aName) && !audioVoices.Contains(aName, StringComparer.OrdinalIgnoreCase))
+                                    if (!string.IsNullOrWhiteSpace(aName))
                                     {
-                                        audioVoices.Add(aName);
+                                        if (!audioVoices.Contains(aName, StringComparer.OrdinalIgnoreCase))
+                                        {
+                                            audioVoices.Add(aName);
+                                        }
+                                        voiceOrderMap[aName] = idx;
+                                    }
+                                    idx++;
+                                }
+
+                                if (audioEl.TryGetProperty("order", out var orderEl) && orderEl.ValueKind == JsonValueKind.Array)
+                                {
+                                    int oIdx = 0;
+                                    foreach (var ord in orderEl.EnumerateArray())
+                                    {
+                                        if (ord.TryGetInt32(out int actualOrder) && oIdx < audioVoices.Count)
+                                        {
+                                            voiceOrderMap[audioVoices[oIdx]] = actualOrder;
+                                        }
+                                        oIdx++;
                                     }
                                 }
                             }
@@ -443,10 +464,52 @@ namespace UniversalDownloader.Services
                                 {
                                     audioVoices.Add("Субтитры");
                                 }
+
+                                // Map "Субтитры" to the original Japanese voice track
+                                var japVoice = audioVoices.FirstOrDefault(v =>
+                                    v.Contains("Japan", StringComparison.OrdinalIgnoreCase) ||
+                                    v.Contains("Япон", StringComparison.OrdinalIgnoreCase) ||
+                                    v.Contains("Original", StringComparison.OrdinalIgnoreCase) ||
+                                    v.Contains("Оригинал", StringComparison.OrdinalIgnoreCase));
+
+                                if (japVoice != null && voiceOrderMap.TryGetValue(japVoice, out int jIdx))
+                                {
+                                    voiceOrderMap["Субтитры"] = jIdx;
+                                }
+                                else if (audioVoices.Count > 1)
+                                {
+                                    var candidate = audioVoices.Where(v => !v.Equals("Субтитры", StringComparison.OrdinalIgnoreCase)).LastOrDefault();
+                                    if (candidate != null && voiceOrderMap.TryGetValue(candidate, out int cIdx))
+                                    {
+                                        voiceOrderMap["Субтитры"] = cIdx;
+                                    }
+                                }
                             }
 
                             foreach (var voiceName in audioVoices)
                             {
+                                int trackIdx = voiceOrderMap.TryGetValue(voiceName, out int ti) ? ti : -1;
+                                string formatCode;
+
+                                if (voiceName.Contains("Japan", StringComparison.OrdinalIgnoreCase) || 
+                                    voiceName.Contains("Япон", StringComparison.OrdinalIgnoreCase) ||
+                                    voiceName.Contains("Субтитры", StringComparison.OrdinalIgnoreCase) ||
+                                    voiceName.Contains("Original", StringComparison.OrdinalIgnoreCase) ||
+                                    voiceName.Contains("Оригинал", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    formatCode = trackIdx >= 0 
+                                        ? $"bestvideo+bestaudio[format_id$={trackIdx}]/bestvideo+bestaudio[language^=ja]/bestvideo+bestaudio[format_id*=jpn]/bestvideo+bestaudio/best"
+                                        : "bestvideo+bestaudio[language^=ja]/bestvideo+bestaudio[format_id*=jpn]/bestvideo+bestaudio/best";
+                                }
+                                else if (trackIdx >= 0)
+                                {
+                                    formatCode = $"bestvideo+bestaudio[format_id$={trackIdx}]/bestvideo+bestaudio[format_id*=rus{trackIdx}]/bestvideo+bestaudio/best";
+                                }
+                                else
+                                {
+                                    formatCode = "bestvideo+bestaudio/best";
+                                }
+
                                 var player = new AnimePlayerInfo
                                 {
                                     PlayerName = "NextEmbed",
@@ -456,6 +519,7 @@ namespace UniversalDownloader.Services
                                     StreamUrl = hlsUrl,
                                     IframeUrl = playerUrl,
                                     AudioTrackName = voiceName,
+                                    FormatCode = formatCode,
                                     Subtitles = new List<SubtitleTrackInfo>(subtitles)
                                 };
 

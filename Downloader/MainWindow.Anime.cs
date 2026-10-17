@@ -453,9 +453,12 @@ namespace UniversalDownloader
                         formatCode = "bestvideo+bestaudio[language^=uk]/bestvideo+bestaudio[format_id*=ukr]/bestvideo+bestaudio/best";
                     }
                     else if (dubName.Contains("Япон", StringComparison.OrdinalIgnoreCase) ||
-                             dubName.Contains("Jap", StringComparison.OrdinalIgnoreCase))
+                             dubName.Contains("Jap", StringComparison.OrdinalIgnoreCase) ||
+                             dubName.Contains("Субтитры", StringComparison.OrdinalIgnoreCase) ||
+                             dubName.Contains("Original", StringComparison.OrdinalIgnoreCase) ||
+                             dubName.Contains("Оригинал", StringComparison.OrdinalIgnoreCase))
                     {
-                        formatCode = "bestvideo+bestaudio[language^=ja]/bestvideo+bestaudio[format_id*=jap]/bestvideo+bestaudio/best";
+                        formatCode = "bestvideo+bestaudio[language^=ja]/bestvideo+bestaudio[format_id*=jap]/bestvideo+bestaudio[format_id*=jpn]/bestvideo+bestaudio/best";
                     }
                     else
                     {
