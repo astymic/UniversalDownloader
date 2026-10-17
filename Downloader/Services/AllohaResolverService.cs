@@ -295,69 +295,101 @@ namespace UniversalDownloader.Services
         }
 
         /// <summary>
-        /// Launches alloha_resolve.mjs via Node.js with the real Chrome user profile.
+        /// Launches alloha_resolve.mjs via Node.js with a temp Chrome profile (cookies copied from real profile).
         /// Reads the m3u8 URL written by the script to stdout.
         /// </summary>
         private static async Task<string?> ResolveViaNodeCdpAsync(string pageUrl, CancellationToken cancellationToken)
         {
             try
             {
-                // Locate the script — next to the exe, or next to this assembly, or in the Downloader folder
+                // --- Locate node.exe ---
+                string nodeExe = FindNodeExe();
+                if (string.IsNullOrEmpty(nodeExe))
+                {
+                    Console.WriteLine("[AllohaResolverService] node.exe not found — skipping CDP fallback");
+                    return null;
+                }
+                Console.WriteLine($"[AllohaResolverService] Using node: {nodeExe}");
+
+                // --- Locate alloha_resolve.mjs ---
                 string exeDir = Path.GetDirectoryName(Environment.ProcessPath ?? AppContext.BaseDirectory) ?? AppContext.BaseDirectory;
-                string[] candidates =
+                string[] scriptCandidates =
                 {
                     Path.Combine(exeDir, "alloha_resolve.mjs"),
-                    Path.Combine(exeDir, "..", "alloha_resolve.mjs"),
                     Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "alloha_resolve.mjs"),
-                    Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "Downloader", "alloha_resolve.mjs"),
-                    // Development path
+                    // Development path (4 levels up from bin/Release/net8.0-windows/win-x64)
                     Path.GetFullPath(Path.Combine(exeDir, "..", "..", "..", "..", "Downloader", "alloha_resolve.mjs")),
+                    Path.GetFullPath(Path.Combine(exeDir, "..", "Downloader", "alloha_resolve.mjs")),
                 };
-                string? scriptPath = candidates.FirstOrDefault(File.Exists);
+                string? scriptPath = scriptCandidates.Select(p => { try { return Path.GetFullPath(p); } catch { return p; } })
+                                                      .FirstOrDefault(File.Exists);
                 if (scriptPath == null)
                 {
-                    Console.WriteLine("[AllohaResolverService] alloha_resolve.mjs not found in: " + string.Join(", ", candidates));
+                    Console.WriteLine("[AllohaResolverService] alloha_resolve.mjs not found. Searched: " + string.Join(" | ", scriptCandidates));
                     return null;
                 }
                 Console.WriteLine($"[AllohaResolverService] Node CDP: script={scriptPath}  url={pageUrl}");
 
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                cts.CancelAfter(TimeSpan.FromSeconds(50));
+                cts.CancelAfter(TimeSpan.FromSeconds(55));
 
                 var psi = new ProcessStartInfo
                 {
-                    FileName               = "node",
-                    Arguments              = $"\"{scriptPath}\" \"{pageUrl}\" 42000",
+                    FileName               = nodeExe,
+                    Arguments              = $"\"{scriptPath}\" \"{pageUrl}\" 45000",
                     RedirectStandardOutput = true,
                     RedirectStandardError  = true,
                     UseShellExecute        = false,
                     CreateNoWindow         = true,
                 };
 
+                // Forward the full user PATH so Chrome + any helpers are findable
+                string? syspath = Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.Machine);
+                string? usrpath = Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User);
+                string fullPath = string.Join(";", new[] { syspath, usrpath }.Where(s => !string.IsNullOrEmpty(s)));
+                psi.Environment["PATH"] = fullPath;
+
                 using var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
                 proc.Start();
 
-                // Log stderr in background
+                // Log node stderr in background
                 _ = Task.Run(async () =>
                 {
-                    while (!proc.StandardError.EndOfStream)
+                    try
                     {
-                        var line = await proc.StandardError.ReadLineAsync();
-                        Console.WriteLine($"[node] {line}");
+                        while (!proc.StandardError.EndOfStream)
+                        {
+                            var line = await proc.StandardError.ReadLineAsync();
+                            Console.WriteLine($"[node] {line}");
+                        }
                     }
+                    catch { }
                 }, CancellationToken.None);
 
-                string stdout = await proc.StandardOutput.ReadToEndAsync(cts.Token);
+                string stdout = "";
+                try
+                {
+                    stdout = await proc.StandardOutput.ReadToEndAsync(cts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    Console.WriteLine("[AllohaResolverService] Node CDP timed out");
+                }
 
                 try { proc.Kill(entireProcessTree: true); } catch { }
 
-                string m3u8 = stdout.Trim().Split('\n', StringSplitOptions.RemoveEmptyEntries).LastOrDefault()?.Trim() ?? "";
-                if (m3u8.Contains(".m3u8"))
+                // The script writes one URL per line; take the last non-empty line
+                string m3u8 = stdout.Trim()
+                    .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                    .Select(l => l.Trim())
+                    .LastOrDefault(l => l.StartsWith("http")) ?? "";
+
+                if (!string.IsNullOrEmpty(m3u8))
                 {
-                    Console.WriteLine($"[AllohaResolverService] Node CDP success: {m3u8}");
+                    Console.WriteLine($"[AllohaResolverService] Node CDP success: {m3u8.Substring(0, Math.Min(100, m3u8.Length))}...");
                     return m3u8;
                 }
-                Console.WriteLine($"[AllohaResolverService] Node CDP returned no m3u8 (stdout={stdout.Trim().Substring(0, Math.Min(200, stdout.Trim().Length))})");
+                Console.WriteLine($"[AllohaResolverService] Node CDP returned nothing useful. stdout={stdout.Trim().Substring(0, Math.Min(300, stdout.Trim().Length))}");
                 return null;
             }
             catch (Exception ex)
@@ -366,6 +398,65 @@ namespace UniversalDownloader.Services
                 Console.WriteLine($"[AllohaResolverService] Node CDP error: {ex.Message}");
                 return null;
             }
+        }
+
+        /// <summary>
+        /// Finds node.exe: first checks PATH via where.exe, then searches known install directories.
+        /// </summary>
+        private static string FindNodeExe()
+        {
+            // 1. Try resolving from PATH directly
+            foreach (var candidate in new[] { "node", "node.exe" })
+            {
+                try
+                {
+                    using var p = Process.Start(new ProcessStartInfo
+                    {
+                        FileName               = "where.exe",
+                        Arguments              = candidate,
+                        RedirectStandardOutput = true,
+                        UseShellExecute        = false,
+                        CreateNoWindow         = true,
+                    });
+                    string? result = p?.StandardOutput.ReadLine()?.Trim();
+                    p?.WaitForExit(3000);
+                    if (!string.IsNullOrEmpty(result) && File.Exists(result))
+                        return result;
+                }
+                catch { }
+            }
+
+            // 2. Known installation directories
+            string user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            string progFiles  = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            string progFiles86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+            string appData    = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+
+            var knownPaths = new[]
+            {
+                Path.Combine(progFiles,  "nodejs", "node.exe"),
+                Path.Combine(progFiles86,"nodejs", "node.exe"),
+                Path.Combine(appData, "nvm", "current", "node.exe"),
+                Path.Combine(user, "AppData", "Roaming", "nvm", "current", "node.exe"),
+                Path.Combine(user, ".nvm", "current", "node.exe"),
+                Path.Combine(user, "scoop", "shims", "node.exe"),
+                Path.Combine(user, "scoop", "apps", "nodejs", "current", "node.exe"),
+                @"C:\Program Files\nodejs\node.exe",
+                @"C:\nodejs\node.exe",
+            };
+
+            // Also search nvm versions dir
+            string nvmRoot = Path.Combine(appData, "nvm");
+            if (Directory.Exists(nvmRoot))
+            {
+                foreach (var ver in Directory.GetDirectories(nvmRoot))
+                {
+                    var p = Path.Combine(ver, "node.exe");
+                    if (File.Exists(p)) return p;
+                }
+            }
+
+            return knownPaths.FirstOrDefault(File.Exists) ?? "";
         }
 
         private static string? ExtractBestM3u8FromResponse(string jsonText)
