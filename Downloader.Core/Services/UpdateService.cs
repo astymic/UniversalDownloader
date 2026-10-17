@@ -74,7 +74,7 @@ namespace UniversalDownloader.Services
             }
             catch { }
 
-            return "1.0.20";
+            return "1.0.21";
         }
 
         private static string NormalizeVersion(Version version)
