@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Text;
@@ -260,6 +261,13 @@ namespace UniversalDownloader.Services
 
                 if (string.IsNullOrEmpty(interceptedRespBody))
                 {
+                    // V8 failed — try Node.js Chrome CDP fallback
+                    Console.WriteLine("[AllohaResolverService] V8 failed, trying Node CDP fallback...");
+                    string? cdpResult = await ResolveViaNodeCdpAsync(
+                        !string.IsNullOrWhiteSpace(referer) ? referer : allohaUrl,
+                        cancellationToken);
+                    if (!string.IsNullOrWhiteSpace(cdpResult))
+                        return cdpResult;
                     return null;
                 }
 
@@ -267,7 +275,95 @@ namespace UniversalDownloader.Services
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"[AllohaResolverService] Resolution failed: {ex.Message}");
+                Debug.WriteLine($"[AllohaResolverService] V8 resolution failed: {ex.Message}");
+                // Still try Node CDP
+                try
+                {
+                    Console.WriteLine("[AllohaResolverService] V8 threw, trying Node CDP fallback...");
+                    string? cdpResult = await ResolveViaNodeCdpAsync(
+                        !string.IsNullOrWhiteSpace(referer) ? referer : allohaUrl,
+                        cancellationToken);
+                    if (!string.IsNullOrWhiteSpace(cdpResult))
+                        return cdpResult;
+                }
+                catch (Exception cdpEx)
+                {
+                    Debug.WriteLine($"[AllohaResolverService] Node CDP fallback also failed: {cdpEx.Message}");
+                }
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Launches alloha_resolve.mjs via Node.js with the real Chrome user profile.
+        /// Reads the m3u8 URL written by the script to stdout.
+        /// </summary>
+        private static async Task<string?> ResolveViaNodeCdpAsync(string pageUrl, CancellationToken cancellationToken)
+        {
+            try
+            {
+                // Locate the script — next to the exe, or next to this assembly, or in the Downloader folder
+                string exeDir = Path.GetDirectoryName(Environment.ProcessPath ?? AppContext.BaseDirectory) ?? AppContext.BaseDirectory;
+                string[] candidates =
+                {
+                    Path.Combine(exeDir, "alloha_resolve.mjs"),
+                    Path.Combine(exeDir, "..", "alloha_resolve.mjs"),
+                    Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "alloha_resolve.mjs"),
+                    Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "Downloader", "alloha_resolve.mjs"),
+                    // Development path
+                    Path.GetFullPath(Path.Combine(exeDir, "..", "..", "..", "..", "Downloader", "alloha_resolve.mjs")),
+                };
+                string? scriptPath = candidates.FirstOrDefault(File.Exists);
+                if (scriptPath == null)
+                {
+                    Console.WriteLine("[AllohaResolverService] alloha_resolve.mjs not found in: " + string.Join(", ", candidates));
+                    return null;
+                }
+                Console.WriteLine($"[AllohaResolverService] Node CDP: script={scriptPath}  url={pageUrl}");
+
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                cts.CancelAfter(TimeSpan.FromSeconds(50));
+
+                var psi = new ProcessStartInfo
+                {
+                    FileName               = "node",
+                    Arguments              = $"\"{scriptPath}\" \"{pageUrl}\" 42000",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError  = true,
+                    UseShellExecute        = false,
+                    CreateNoWindow         = true,
+                };
+
+                using var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
+                proc.Start();
+
+                // Log stderr in background
+                _ = Task.Run(async () =>
+                {
+                    while (!proc.StandardError.EndOfStream)
+                    {
+                        var line = await proc.StandardError.ReadLineAsync();
+                        Console.WriteLine($"[node] {line}");
+                    }
+                }, CancellationToken.None);
+
+                string stdout = await proc.StandardOutput.ReadToEndAsync(cts.Token);
+
+                try { proc.Kill(entireProcessTree: true); } catch { }
+
+                string m3u8 = stdout.Trim().Split('\n', StringSplitOptions.RemoveEmptyEntries).LastOrDefault()?.Trim() ?? "";
+                if (m3u8.Contains(".m3u8"))
+                {
+                    Console.WriteLine($"[AllohaResolverService] Node CDP success: {m3u8}");
+                    return m3u8;
+                }
+                Console.WriteLine($"[AllohaResolverService] Node CDP returned no m3u8 (stdout={stdout.Trim().Substring(0, Math.Min(200, stdout.Trim().Length))})");
+                return null;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[AllohaResolverService] ResolveViaNodeCdpAsync error: {ex.Message}");
+                Console.WriteLine($"[AllohaResolverService] Node CDP error: {ex.Message}");
                 return null;
             }
         }

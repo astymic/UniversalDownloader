@@ -32,6 +32,7 @@
 	<ItemGroup>
 		<None Include="akashi.ico" CopyToOutputDirectory="PreserveNewest" />
 		<Resource Include="akashi.ico" />
+		<None Include="alloha_resolve.mjs" CopyToOutputDirectory="PreserveNewest" />
 	</ItemGroup>
 	<ItemGroup>
 		<PackageReference Include="NAudio" Version="2.2.1" />
