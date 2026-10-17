@@ -496,7 +496,8 @@ namespace UniversalDownloader.Services
                             Application.Current?.Dispatcher?.Invoke(() =>
                             {
                                 nextItem.Status = QueueItemStatus.Failed;
-                                nextItem.StatusText = "Error";
+                                string shortMsg = ex.Message?.Length > 120 ? ex.Message.Substring(0, 120) + "…" : ex.Message;
+                                nextItem.StatusText = $"Error: {shortMsg}";
                                 nextItem.ErrorMessage = ex.Message;
                                 QueueChanged?.Invoke();
                             });

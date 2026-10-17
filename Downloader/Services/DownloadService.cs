@@ -1367,9 +1367,10 @@ namespace UniversalDownloader.Services
             if (safeName.Length > 60) safeName = safeName.Substring(0, 60).TrimEnd();
             string outputFile = Path.Combine(jobTempFolder, safeName + ".mp4");
 
-            // ffmpeg requires headers in a single string with \r\n between pairs and terminating \r\n
+            // Use separate ffmpeg options to avoid embedded CR+LF in command-line arguments.
+            // Windows CreateProcess/CommandLineToArgvW truncates arguments at CR+LF even inside
+            // double-quoted strings, so passing multi-line -headers breaks on Windows.
             const string ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-            string headers = $"Referer: https://allo.cdnlbox.club/\r\nOrigin: https://allo.cdnlbox.club\r\nUser-Agent: {ua}\r\n";
 
             var psi = new ProcessStartInfo
             {
@@ -1382,8 +1383,13 @@ namespace UniversalDownloader.Services
                 StandardErrorEncoding = System.Text.Encoding.UTF8
             };
             psi.ArgumentList.Add("-y");
+            // Use dedicated options — no embedded newlines, no quoting issues
+            psi.ArgumentList.Add("-user_agent");
+            psi.ArgumentList.Add(ua);
+            psi.ArgumentList.Add("-referer");
+            psi.ArgumentList.Add("https://allo.cdnlbox.club/");
             psi.ArgumentList.Add("-headers");
-            psi.ArgumentList.Add(headers);
+            psi.ArgumentList.Add("Origin: https://allo.cdnlbox.club\r\n");
             psi.ArgumentList.Add("-i");
             psi.ArgumentList.Add(url);
             psi.ArgumentList.Add("-c");
