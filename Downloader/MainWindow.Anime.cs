@@ -15,11 +15,18 @@ namespace UniversalDownloader
     {
         private readonly YummyAnimeService _yummyAnimeService = new();
         private readonly KinogoService _kinogoService = new();
+        private readonly NewDeafService _newDeafService = new();
         private AnimeSeriesInfo? _currentAnimeSeries;
         private AnimeDubInfo? _selectedAnimeDub;
 
         public async Task<bool> CheckAndHandleAnimeUrlAsync(string url)
         {
+            if (NewDeafService.IsNewDeafUrl(url))
+            {
+                await LoadNewDeafSeriesAsync(url);
+                return true;
+            }
+
             if (KinogoService.IsKinogoUrl(url))
             {
                 await LoadKinogoSeriesAsync(url);
@@ -58,6 +65,29 @@ namespace UniversalDownloader
             }
         }
 
+        public async Task LoadNewDeafSeriesAsync(string url)
+        {
+            ShowToast("Загрузка с NewDeaf и подготовка плееров... 🍿");
+
+            try
+            {
+                var series = await _newDeafService.FetchSeriesAsync(url);
+                if (series == null)
+                {
+                    ShowToast("Не удалось загрузить данные с NewDeaf. Проверьте ссылку.");
+                    return;
+                }
+
+                _currentAnimeSeries = series;
+                await DisplaySeriesInDrawerAsync(series);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"Failed to load NewDeaf series: {ex.Message}");
+                ShowToast($"Ошибка загрузки NewDeaf: {ex.Message}");
+            }
+        }
+
         public async Task LoadAnimeSeriesAsync(string url)
         {
             ShowToast("Загрузка данных аниме и списка озвучек... 🍿");
@@ -88,7 +118,11 @@ namespace UniversalDownloader
                 // Update Drawer UI category & titles
                 if (AnimeDrawerCategoryText != null)
                 {
-                    if (series.SourceService == "Kinogo")
+                    if (series.SourceService == "NewDeaf")
+                    {
+                        AnimeDrawerCategoryText.Text = series.IsMovie ? "🎬 ФИЛЬМ (NEWDEAF)" : "🎬 СЕРИАЛ (NEWDEAF)";
+                    }
+                    else if (series.SourceService == "Kinogo")
                     {
                         AnimeDrawerCategoryText.Text = series.IsMovie ? "🎬 ФИЛЬМ (КИНОГО)" : "🎬 СЕРИАЛ (КИНОГО)";
                     }
@@ -132,9 +166,18 @@ namespace UniversalDownloader
 
                 if (AnimeDrawerFallbackText != null)
                 {
-                    AnimeDrawerFallbackText.Text = series.SourceService == "Kinogo"
-                        ? "Автовыбор: 1080p (Cinemar/VideoCDN/Alloha)"
-                        : "Автовыбор: 1080p (CVH/Alloha) ➔ 720p (Kodik)";
+                    if (series.SourceService == "NewDeaf")
+                    {
+                        AnimeDrawerFallbackText.Text = "Автовыбор с обходом блокировок: NextEmbed ➔ Alloha ➔ Gencit";
+                    }
+                    else if (series.SourceService == "Kinogo")
+                    {
+                        AnimeDrawerFallbackText.Text = "Автовыбор: 1080p (Cinemar/VideoCDN/Alloha)";
+                    }
+                    else
+                    {
+                        AnimeDrawerFallbackText.Text = "Автовыбор: 1080p (CVH/Alloha) ➔ 720p (Kodik)";
+                    }
                 }
 
                 if (AnimeDrawerPosterImage != null && !string.IsNullOrWhiteSpace(series.PosterUrl))
@@ -299,7 +342,16 @@ namespace UniversalDownloader
                 }
 
                 AnimePlayerInfo? playerToUse;
-                if (_currentAnimeSeries.SourceService == "Kinogo")
+                if (_currentAnimeSeries.SourceService == "NewDeaf")
+                {
+                    // For NewDeaf: NextEmbed (direct unencrypted HLS) -> Alloha (1080p) -> Gencit (720p)
+                    playerToUse = ep.Players.FirstOrDefault(p => p.PlayerName.Contains("NextEmbed", StringComparison.OrdinalIgnoreCase))
+                               ?? ep.Players.FirstOrDefault(p => p.PlayerName.Contains("Alloha", StringComparison.OrdinalIgnoreCase))
+                               ?? ep.Players.FirstOrDefault(p => p.PlayerName.Contains("Gencit", StringComparison.OrdinalIgnoreCase))
+                               ?? ep.SelectedPlayer
+                               ?? ep.Players.FirstOrDefault();
+                }
+                else if (_currentAnimeSeries.SourceService == "Kinogo")
                 {
                     // For Kinogo: Cinemar (1080p MP4/HLS) -> VideoCDN (1080p HLS) -> Alloha (1080p)
                     playerToUse = ep.Players.FirstOrDefault(p => p.PlayerName.Contains("Cinemar", StringComparison.OrdinalIgnoreCase))
@@ -323,7 +375,23 @@ namespace UniversalDownloader
                 string rawUrl = playerToUse?.IframeUrl ?? string.Empty;
                 string resolvedUrl = string.Empty;
 
-                if (_currentAnimeSeries.SourceService == "Kinogo" && playerToUse != null)
+                if (_currentAnimeSeries.SourceService == "NewDeaf")
+                {
+                    try
+                    {
+                        var (streamUrl, workingPlayer) = await _newDeafService.ResolveEpisodeDownloadUrlAsync(ep, _currentAnimeSeries.Slug);
+                        resolvedUrl = streamUrl ?? "";
+                        if (workingPlayer != null)
+                        {
+                            playerToUse = workingPlayer;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"Failed to resolve NewDeaf stream URL: {ex.Message}");
+                    }
+                }
+                else if (_currentAnimeSeries.SourceService == "Kinogo" && playerToUse != null)
                 {
                     try
                     {
@@ -350,7 +418,7 @@ namespace UniversalDownloader
                 {
                     resolvedUrl = !string.IsNullOrWhiteSpace(rawUrl) 
                         ? rawUrl 
-                        : $"https://ru.yummyani.me/catalog/item/{_currentAnimeSeries.Slug}?episode={ep.EpisodeNumber}&dub={Uri.EscapeDataString(_selectedAnimeDub.Name)}";
+                        : _currentAnimeSeries.Slug;
                 }
 
                 string formatCode = playerToUse?.FormatCode ?? "bestvideo+bestaudio/best";

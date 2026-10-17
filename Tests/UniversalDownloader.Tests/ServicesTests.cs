@@ -984,6 +984,54 @@ namespace UniversalDownloader.Tests
                 try { if (File.Exists(fakeOverlay)) File.Delete(fakeOverlay); } catch { }
             }
         }
+
+        [Theory]
+        [InlineData("https://17oct.newdeaf.co/anime/13691-monolog-farmacevta-3-season-subtitry.html", true)]
+        [InlineData("https://newdeaf.co/anime/12345-title.html", true)]
+        [InlineData("https://newdeaf.top/movie/67890.html", true)]
+        [InlineData("https://deaf-mirror.info/index.html", true)]
+        [InlineData("https://youtube.com/watch?v=123", false)]
+        [InlineData("https://kinogo.inc/film/123.html", false)]
+        public void NewDeafService_Detects_NewDeafUrls(string url, bool expected)
+        {
+            bool isMatch = NewDeafService.IsNewDeafUrl(url);
+            Assert.Equal(expected, isMatch);
+        }
+
+        [Fact]
+        public void NewDeafService_ExtractBalancedJson_ExtractsCorrectly()
+        {
+            string sample = "prefix makePlayer({ playlist: { seasons: [{\"season\": 1, \"title\": \"Season \\\"One\\\"\"}, {\"season\": 2}] }, other: 123 }); suffix";
+            string? extracted = NewDeafService.ExtractBalancedJson(sample, "seasons");
+            Assert.NotNull(extracted);
+            Assert.StartsWith("[", extracted);
+            Assert.EndsWith("]", extracted);
+            Assert.Contains("\"Season \\\"One\\\"\"", extracted);
+        }
+
+        [Fact]
+        public async Task NewDeafService_FetchSeriesAndResolve_WorksLive()
+        {
+            var service = new NewDeafService();
+            string testUrl = "https://17oct.newdeaf.co/anime/13691-monolog-farmacevta-3-season-subtitry.html";
+
+            var series = await service.FetchSeriesAsync(testUrl);
+            Assert.NotNull(series);
+            Assert.False(string.IsNullOrWhiteSpace(series.Title));
+            Assert.NotEmpty(series.Dubs);
+
+            // Verify that episodes have players populated
+            var firstDub = series.Dubs[0];
+            Assert.NotEmpty(firstDub.Episodes);
+
+            var firstEp = firstDub.Episodes[0];
+            Assert.NotEmpty(firstEp.Players);
+
+            // Test multi-player fallback resolution
+            var (streamUrl, usedPlayer) = await service.ResolveEpisodeDownloadUrlAsync(firstEp, testUrl);
+            Assert.True(streamUrl != null && streamUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase), 
+                $"streamUrl was '{streamUrl ?? "null"}', usedPlayer was '{usedPlayer?.PlayerName ?? "null"}', firstEp has {firstEp.Players.Count} players: {string.Join(", ", firstEp.Players.Select(p => p.PlayerName + " [" + p.StreamUrl + " | " + p.IframeUrl + "]"))}");
+        }
     }
 }
 

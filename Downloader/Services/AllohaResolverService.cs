@@ -32,7 +32,10 @@ namespace UniversalDownloader.Services
         private const string KnownFingerprint = "a8ca5ee9bc6aea4e47033d72f4bf6173ba400729b35b7c9f90f3dc7ca6a430fe";
         private const string UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
-        public async Task<string?> ResolveStreamUrlAsync(string allohaUrl, CancellationToken cancellationToken = default)
+        public Task<string?> ResolveStreamUrlAsync(string allohaUrl, CancellationToken cancellationToken = default)
+            => ResolveStreamUrlAsync(allohaUrl, null, cancellationToken);
+
+        public async Task<string?> ResolveStreamUrlAsync(string allohaUrl, string? referer, CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(allohaUrl)) return null;
 
@@ -43,9 +46,12 @@ namespace UniversalDownloader.Services
 
             try
             {
+                var baseUri = new Uri(allohaUrl);
+                var baseOrigin = $"{baseUri.Scheme}://{baseUri.Authority}";
+
                 using var pageReq = new HttpRequestMessage(HttpMethod.Get, allohaUrl);
                 pageReq.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
-                pageReq.Headers.TryAddWithoutValidation("Referer", "https://ru.yummyani.me/");
+                pageReq.Headers.TryAddWithoutValidation("Referer", !string.IsNullOrWhiteSpace(referer) ? referer : "https://ru.yummyani.me/");
 
                 using var pageResp = await _httpClient.SendAsync(pageReq, cancellationToken);
                 if (!pageResp.IsSuccessStatusCode) return null;
@@ -76,7 +82,7 @@ namespace UniversalDownloader.Services
                 var scripts = new List<(string url, string code)>();
                 foreach (var src in srcUrls)
                 {
-                    string fullSrc = src.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? src : "https://alloha.yani.tv" + src;
+                    string fullSrc = src.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? src : new Uri(baseUri, src).ToString();
                     if (!_scriptCache.TryGetValue(fullSrc, out var code))
                     {
                         using var sReq = new HttpRequestMessage(HttpMethod.Get, fullSrc);
@@ -104,10 +110,10 @@ namespace UniversalDownloader.Services
 
                 engine.AddHostObject("hostSendRequest", new Func<string, string, string, string, string>((method, url, headersJson, data) =>
                 {
-                    var fullUrl = url.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? url : "https://alloha.yani.tv" + url;
+                    var fullUrl = url.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? url : new Uri(baseUri, url).ToString();
                     using var req = new HttpRequestMessage(new HttpMethod(method), fullUrl);
                     req.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
-                    req.Headers.TryAddWithoutValidation("Origin", "https://alloha.yani.tv");
+                    req.Headers.TryAddWithoutValidation("Origin", baseOrigin);
                     req.Headers.TryAddWithoutValidation("Referer", allohaUrl);
 
                     if (!string.IsNullOrEmpty(data))
@@ -149,7 +155,7 @@ namespace UniversalDownloader.Services
                     });
                 }));
 
-                string polyfill = GetPolyfillScript(viewportiContent);
+                string polyfill = GetPolyfillScript(viewportiContent, allohaUrl);
                 engine.Execute(polyfill);
                 engine.Execute(inlineCode);
                 engine.Execute("if (typeof config !== 'undefined' && config.ads) { config.ads.enabled = false; }");
@@ -273,8 +279,14 @@ namespace UniversalDownloader.Services
             return 1;
         }
 
-        private static string GetPolyfillScript(string viewportiContent)
+        private static string GetPolyfillScript(string viewportiContent, string allohaUrl = "https://alloha.yani.tv/")
         {
+            var uri = new Uri(allohaUrl);
+            var origin = $"{uri.Scheme}://{uri.Authority}";
+            var host = uri.Host;
+            var pathname = uri.AbsolutePath;
+            var search = uri.Query;
+
             return @"
                 var window = this;
                 var self = this;

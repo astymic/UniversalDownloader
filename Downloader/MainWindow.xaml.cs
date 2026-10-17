@@ -184,6 +184,9 @@ namespace UniversalDownloader
                 string platform = "Media";
                 if (_downloadService.IsSpotifyLink(originalUrl) || _downloadService.IsSpotifyLink(UrlTextBox?.Text ?? "") || _isSpotifyDrawerExpanded || _spotifyImports.Count > 0) platform = "Spotify";
                 else if (_downloadService.IsYouTubeLink(originalUrl) || originalUrl.Contains("youtube.com") || originalUrl.Contains("youtu.be")) platform = "YouTube";
+                else if (NewDeafService.IsNewDeafUrl(originalUrl)) platform = "NewDeaf";
+                else if (KinogoService.IsKinogoUrl(originalUrl)) platform = "Kinogo";
+                else if (YummyAnimeService.IsYummyAnimeUrl(originalUrl)) platform = "Anime";
                 else if (_downloadService.IsInstagramLink(originalUrl)) platform = "Instagram";
                 else if (_downloadService.IsTikTokLink(originalUrl)) platform = "TikTok";
                 else if (_downloadService.IsTwitterLink(originalUrl)) platform = "Twitter/X";
@@ -704,6 +707,11 @@ namespace UniversalDownloader
             if (FindName("PlaylistSection") is Border playlistBorder2) playlistBorder2.Visibility = Visibility.Collapsed;
 
             // ── Anime / Film / Series Catalog check ──
+            if (NewDeafService.IsNewDeafUrl(url))
+            {
+                await LoadNewDeafSeriesAsync(url);
+                return;
+            }
             if (KinogoService.IsKinogoUrl(url))
             {
                 await LoadKinogoSeriesAsync(url);
@@ -1231,6 +1239,11 @@ namespace UniversalDownloader
             }
 
             string url = UrlTextBox.Text?.Trim() ?? string.Empty;
+            if (NewDeafService.IsNewDeafUrl(url))
+            {
+                await LoadNewDeafSeriesAsync(url);
+                return;
+            }
             if (KinogoService.IsKinogoUrl(url))
             {
                 await LoadKinogoSeriesAsync(url);
