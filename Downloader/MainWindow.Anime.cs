@@ -241,6 +241,14 @@ namespace UniversalDownloader
                 {
                     AnimeEpisodesItemsControl.ItemsSource = dub.Episodes;
                 }
+                if (AnimeDrawerFallbackText != null)
+                {
+                    AnimeDrawerFallbackText.Foreground = (System.Windows.Media.Brush)FindResource("TextSecondaryBrush") ?? System.Windows.Media.Brushes.Gray;
+                    if (_currentAnimeSeries?.SourceService == "NewDeaf")
+                    {
+                        AnimeDrawerFallbackText.Text = "Автовыбор с обходом блокировок: NextEmbed ➔ Alloha ➔ Gencit";
+                    }
+                }
                 UpdateAnimeSelectionCount();
             }
         }
@@ -317,181 +325,218 @@ namespace UniversalDownloader
                 return;
             }
 
-            string downloadFolder = SelectedDirectory ?? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
-            bool downloadSubs = AnimeDownloadSubsCheckBox?.IsChecked == true;
-
-            int enqueuedCount = 0;
-
-            foreach (var ep in selectedEpisodes)
+            string origBtnText = AnimeDownloadSelectedButton?.Content?.ToString() ?? "⬇ Скачать выбранные";
+            if (AnimeDownloadSelectedButton != null)
             {
-                string cleanSeriesTitle = SanitizeName(_currentAnimeSeries.Title);
-                string cleanDub = SanitizeName(_selectedAnimeDub.Name);
+                AnimeDownloadSelectedButton.IsEnabled = false;
+                AnimeDownloadSelectedButton.Content = "⏳ Поиск потока...";
+            }
+            if (AnimeDrawerFallbackText != null)
+            {
+                AnimeDrawerFallbackText.Text = "⏳ Подключение к видеосерверу и получение потока...";
+                AnimeDrawerFallbackText.Foreground = (System.Windows.Media.Brush)FindResource("TextSecondaryBrush") ?? System.Windows.Media.Brushes.Gray;
+            }
 
-                string itemTitle;
-                if (_currentAnimeSeries.IsMovie || (_selectedAnimeDub.Episodes.Count == 1 && ep.EpisodeNumber == 1))
-                {
-                    itemTitle = $"{cleanSeriesTitle} [{cleanDub}]";
-                }
-                else if (ep.SeasonNumber > 1 || !string.IsNullOrWhiteSpace(ep.SeasonTitle))
-                {
-                    itemTitle = $"{cleanSeriesTitle} - S{ep.SeasonNumber:D2}E{ep.EpisodeNumber:D2} [{cleanDub}]";
-                }
-                else
-                {
-                    itemTitle = $"{cleanSeriesTitle} - E{ep.EpisodeNumber:D2} [{cleanDub}]";
-                }
+            try
+            {
+                string downloadFolder = SelectedDirectory ?? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+                bool downloadSubs = AnimeDownloadSubsCheckBox?.IsChecked == true;
 
-                AnimePlayerInfo? playerToUse;
-                if (_currentAnimeSeries.SourceService == "NewDeaf")
-                {
-                    // For NewDeaf: NextEmbed (direct unencrypted HLS) -> Alloha (1080p) -> Gencit (720p)
-                    playerToUse = ep.Players.FirstOrDefault(p => p.PlayerName.Contains("NextEmbed", StringComparison.OrdinalIgnoreCase))
-                               ?? ep.Players.FirstOrDefault(p => p.PlayerName.Contains("Alloha", StringComparison.OrdinalIgnoreCase))
-                               ?? ep.Players.FirstOrDefault(p => p.PlayerName.Contains("Gencit", StringComparison.OrdinalIgnoreCase))
-                               ?? ep.SelectedPlayer
-                               ?? ep.Players.FirstOrDefault();
-                }
-                else if (_currentAnimeSeries.SourceService == "Kinogo")
-                {
-                    // For Kinogo: Cinemar (1080p MP4/HLS) -> VideoCDN (1080p HLS) -> Alloha (1080p)
-                    playerToUse = ep.Players.FirstOrDefault(p => p.PlayerName.Contains("Cinemar", StringComparison.OrdinalIgnoreCase))
-                               ?? ep.Players.FirstOrDefault(p => p.PlayerName.Contains("VideoCDN", StringComparison.OrdinalIgnoreCase))
-                               ?? ep.Players.FirstOrDefault(p => p.PlayerName.Contains("Alloha", StringComparison.OrdinalIgnoreCase))
-                               ?? ep.SelectedPlayer
-                               ?? ep.Players.FirstOrDefault();
-                }
-                else
-                {
-                    // For YummyAnime: Aksor -> CVH -> Sibnet -> Alloha -> Kodik
-                    playerToUse = ep.Players.FirstOrDefault(p => p.PlayerName.Contains("Aksor", StringComparison.OrdinalIgnoreCase))
-                               ?? ep.Players.FirstOrDefault(p => p.PlayerName.Contains("CVH", StringComparison.OrdinalIgnoreCase))
-                               ?? ep.Players.FirstOrDefault(p => p.PlayerName.Contains("Sibnet", StringComparison.OrdinalIgnoreCase))
-                               ?? ep.Players.FirstOrDefault(p => p.PlayerName.Contains("Alloha", StringComparison.OrdinalIgnoreCase))
-                               ?? ep.Players.FirstOrDefault(p => p.PlayerName.Contains("Kodik", StringComparison.OrdinalIgnoreCase))
-                               ?? ep.SelectedPlayer
-                               ?? ep.Players.FirstOrDefault();
-                }
+                int enqueuedCount = 0;
 
-                string rawUrl = playerToUse?.IframeUrl ?? string.Empty;
-                string resolvedUrl = string.Empty;
+                foreach (var ep in selectedEpisodes)
+                {
+                    string cleanSeriesTitle = SanitizeName(_currentAnimeSeries.Title);
+                    string cleanDub = SanitizeName(_selectedAnimeDub.Name);
 
-                if (_currentAnimeSeries.SourceService == "NewDeaf")
-                {
-                    try
+                    string itemTitle;
+                    if (_currentAnimeSeries.IsMovie || (_selectedAnimeDub.Episodes.Count == 1 && ep.EpisodeNumber == 1))
                     {
-                        var (streamUrl, workingPlayer) = await _newDeafService.ResolveEpisodeDownloadUrlAsync(ep, _currentAnimeSeries.Slug);
-                        resolvedUrl = streamUrl ?? "";
-                        if (workingPlayer != null)
-                        {
-                            playerToUse = workingPlayer;
-                        }
+                        itemTitle = $"{cleanSeriesTitle} [{cleanDub}]";
                     }
-                    catch (Exception ex)
+                    else if (ep.SeasonNumber > 1 || !string.IsNullOrWhiteSpace(ep.SeasonTitle))
                     {
-                        Debug.WriteLine($"Failed to resolve NewDeaf stream URL: {ex.Message}");
-                    }
-                }
-                else if (_currentAnimeSeries.SourceService == "Kinogo" && playerToUse != null)
-                {
-                    try
-                    {
-                        resolvedUrl = await _kinogoService.ResolveEpisodeDownloadUrlAsync(playerToUse) ?? "";
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.WriteLine($"Failed to resolve Kinogo stream URL: {ex.Message}");
-                    }
-                }
-                else if (!string.IsNullOrWhiteSpace(rawUrl))
-                {
-                    try
-                    {
-                        resolvedUrl = await _yummyAnimeService.ResolveEpisodeDownloadUrlAsync(rawUrl);
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.WriteLine($"Failed to resolve episode URL: {ex.Message}");
-                    }
-                }
-
-                if (_currentAnimeSeries.SourceService == "NewDeaf")
-                {
-                    if (string.IsNullOrWhiteSpace(resolvedUrl) || 
-                        resolvedUrl.Contains("gencit.info", StringComparison.OrdinalIgnoreCase) ||
-                        resolvedUrl.Contains("cdnlbox", StringComparison.OrdinalIgnoreCase) ||
-                        resolvedUrl.Contains("alloha", StringComparison.OrdinalIgnoreCase) ||
-                        resolvedUrl.Contains("ashdi", StringComparison.OrdinalIgnoreCase))
-                    {
-                        Debug.WriteLine($"[AnimeDownload] Stream not found or unplayable for '{itemTitle}'");
-                        continue;
-                    }
-                }
-                else
-                {
-                    if (string.IsNullOrWhiteSpace(resolvedUrl))
-                    {
-                        resolvedUrl = !string.IsNullOrWhiteSpace(rawUrl) 
-                            ? rawUrl 
-                            : _currentAnimeSeries.Slug;
-                    }
-                }
-
-                string formatCode = playerToUse?.FormatCode ?? "bestvideo+bestaudio/best";
-                if (formatCode == "bestvideo+bestaudio/best" && !string.IsNullOrWhiteSpace(_selectedAnimeDub.Name))
-                {
-                    string dubName = _selectedAnimeDub.Name;
-                    if (dubName.Contains("Eng", StringComparison.OrdinalIgnoreCase) ||
-                        dubName.Contains("Original", StringComparison.OrdinalIgnoreCase) ||
-                        dubName.Contains("English", StringComparison.OrdinalIgnoreCase) ||
-                        dubName.Contains("Англ", StringComparison.OrdinalIgnoreCase))
-                    {
-                        formatCode = "bestvideo+bestaudio[language^=en]/bestvideo+bestaudio[format_id*=eng]/bestvideo+bestaudio/best";
-                    }
-                    else if (dubName.Contains("Укр", StringComparison.OrdinalIgnoreCase) ||
-                             dubName.Contains("Ukr", StringComparison.OrdinalIgnoreCase))
-                    {
-                        formatCode = "bestvideo+bestaudio[language^=uk]/bestvideo+bestaudio[format_id*=ukr]/bestvideo+bestaudio/best";
-                    }
-                    else if (dubName.Contains("Япон", StringComparison.OrdinalIgnoreCase) ||
-                             dubName.Contains("Jap", StringComparison.OrdinalIgnoreCase) ||
-                             dubName.Contains("Субтитры", StringComparison.OrdinalIgnoreCase) ||
-                             dubName.Contains("Original", StringComparison.OrdinalIgnoreCase) ||
-                             dubName.Contains("Оригинал", StringComparison.OrdinalIgnoreCase))
-                    {
-                        formatCode = "bestvideo+bestaudio[language^=ja]/bestvideo+bestaudio[format_id*=jap]/bestvideo+bestaudio[format_id*=jpn]/bestvideo+bestaudio/best";
+                        itemTitle = $"{cleanSeriesTitle} - S{ep.SeasonNumber:D2}E{ep.EpisodeNumber:D2} [{cleanDub}]";
                     }
                     else
                     {
-                        string cleanStudio = SanitizeName(dubName).ToLowerInvariant();
-                        formatCode = $"bestvideo+bestaudio[format_id*={cleanStudio}]/bestvideo+bestaudio[language^=ru]/bestvideo+bestaudio[format_id*=rus]/bestvideo+bestaudio/best";
+                        itemTitle = $"{cleanSeriesTitle} - E{ep.EpisodeNumber:D2} [{cleanDub}]";
                     }
+
+                    AnimePlayerInfo? playerToUse;
+                    if (_currentAnimeSeries.SourceService == "NewDeaf")
+                    {
+                        // For NewDeaf: NextEmbed (direct unencrypted HLS) -> Alloha (1080p) -> Gencit (720p)
+                        playerToUse = ep.Players.FirstOrDefault(p => p.PlayerName.Contains("NextEmbed", StringComparison.OrdinalIgnoreCase))
+                                   ?? ep.Players.FirstOrDefault(p => p.PlayerName.Contains("Alloha", StringComparison.OrdinalIgnoreCase))
+                                   ?? ep.Players.FirstOrDefault(p => p.PlayerName.Contains("Gencit", StringComparison.OrdinalIgnoreCase))
+                                   ?? ep.SelectedPlayer
+                                   ?? ep.Players.FirstOrDefault();
+                    }
+                    else if (_currentAnimeSeries.SourceService == "Kinogo")
+                    {
+                        // For Kinogo: Cinemar (1080p MP4/HLS) -> VideoCDN (1080p HLS) -> Alloha (1080p)
+                        playerToUse = ep.Players.FirstOrDefault(p => p.PlayerName.Contains("Cinemar", StringComparison.OrdinalIgnoreCase))
+                                   ?? ep.Players.FirstOrDefault(p => p.PlayerName.Contains("VideoCDN", StringComparison.OrdinalIgnoreCase))
+                                   ?? ep.Players.FirstOrDefault(p => p.PlayerName.Contains("Alloha", StringComparison.OrdinalIgnoreCase))
+                                   ?? ep.SelectedPlayer
+                                   ?? ep.Players.FirstOrDefault();
+                    }
+                    else
+                    {
+                        // For YummyAnime: Aksor -> CVH -> Sibnet -> Alloha -> Kodik
+                        playerToUse = ep.Players.FirstOrDefault(p => p.PlayerName.Contains("Aksor", StringComparison.OrdinalIgnoreCase))
+                                   ?? ep.Players.FirstOrDefault(p => p.PlayerName.Contains("CVH", StringComparison.OrdinalIgnoreCase))
+                                   ?? ep.Players.FirstOrDefault(p => p.PlayerName.Contains("Sibnet", StringComparison.OrdinalIgnoreCase))
+                                   ?? ep.Players.FirstOrDefault(p => p.PlayerName.Contains("Alloha", StringComparison.OrdinalIgnoreCase))
+                                   ?? ep.Players.FirstOrDefault(p => p.PlayerName.Contains("Kodik", StringComparison.OrdinalIgnoreCase))
+                                   ?? ep.SelectedPlayer
+                                   ?? ep.Players.FirstOrDefault();
+                    }
+
+                    string rawUrl = playerToUse?.IframeUrl ?? string.Empty;
+                    string resolvedUrl = string.Empty;
+
+                    if (_currentAnimeSeries.SourceService == "NewDeaf")
+                    {
+                        try
+                        {
+                            var (streamUrl, workingPlayer) = await _newDeafService.ResolveEpisodeDownloadUrlAsync(ep, _currentAnimeSeries.Slug);
+                            resolvedUrl = streamUrl ?? "";
+                            if (workingPlayer != null)
+                            {
+                                playerToUse = workingPlayer;
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.WriteLine($"Failed to resolve NewDeaf stream URL: {ex.Message}");
+                        }
+                    }
+                    else if (_currentAnimeSeries.SourceService == "Kinogo" && playerToUse != null)
+                    {
+                        try
+                        {
+                            resolvedUrl = await _kinogoService.ResolveEpisodeDownloadUrlAsync(playerToUse) ?? "";
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.WriteLine($"Failed to resolve Kinogo stream URL: {ex.Message}");
+                        }
+                    }
+                    else if (!string.IsNullOrWhiteSpace(rawUrl))
+                    {
+                        try
+                        {
+                            resolvedUrl = await _yummyAnimeService.ResolveEpisodeDownloadUrlAsync(rawUrl);
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.WriteLine($"Failed to resolve episode URL: {ex.Message}");
+                        }
+                    }
+
+                    if (_currentAnimeSeries.SourceService == "NewDeaf")
+                    {
+                        if (string.IsNullOrWhiteSpace(resolvedUrl) || 
+                            resolvedUrl.Contains("gencit.info", StringComparison.OrdinalIgnoreCase) ||
+                            resolvedUrl.Contains("cdnlbox", StringComparison.OrdinalIgnoreCase) ||
+                            resolvedUrl.Contains("alloha", StringComparison.OrdinalIgnoreCase) ||
+                            resolvedUrl.Contains("ashdi", StringComparison.OrdinalIgnoreCase))
+                        {
+                            Debug.WriteLine($"[AnimeDownload] Stream not found or unplayable for '{itemTitle}'");
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        if (string.IsNullOrWhiteSpace(resolvedUrl))
+                        {
+                            resolvedUrl = !string.IsNullOrWhiteSpace(rawUrl) 
+                                ? rawUrl 
+                                : _currentAnimeSeries.Slug;
+                        }
+                    }
+
+                    string formatCode = playerToUse?.FormatCode ?? "bestvideo+bestaudio/best";
+                    if (formatCode == "bestvideo+bestaudio/best" && !string.IsNullOrWhiteSpace(_selectedAnimeDub.Name))
+                    {
+                        string dubName = _selectedAnimeDub.Name;
+                        if (dubName.Contains("Eng", StringComparison.OrdinalIgnoreCase) ||
+                            dubName.Contains("Original", StringComparison.OrdinalIgnoreCase) ||
+                            dubName.Contains("English", StringComparison.OrdinalIgnoreCase) ||
+                            dubName.Contains("Англ", StringComparison.OrdinalIgnoreCase))
+                        {
+                            formatCode = "bestvideo+bestaudio[language^=en]/bestvideo+bestaudio[format_id*=eng]/bestvideo+bestaudio/best";
+                        }
+                        else if (dubName.Contains("Укр", StringComparison.OrdinalIgnoreCase) ||
+                                 dubName.Contains("Ukr", StringComparison.OrdinalIgnoreCase))
+                        {
+                            formatCode = "bestvideo+bestaudio[language^=uk]/bestvideo+bestaudio[format_id*=ukr]/bestvideo+bestaudio/best";
+                        }
+                        else if (dubName.Contains("Япон", StringComparison.OrdinalIgnoreCase) ||
+                                 dubName.Contains("Jap", StringComparison.OrdinalIgnoreCase) ||
+                                 dubName.Contains("Субтитры", StringComparison.OrdinalIgnoreCase) ||
+                                 dubName.Contains("Original", StringComparison.OrdinalIgnoreCase) ||
+                                 dubName.Contains("Оригинал", StringComparison.OrdinalIgnoreCase))
+                        {
+                            formatCode = "bestvideo+bestaudio[language^=ja]/bestvideo+bestaudio[format_id*=jap]/bestvideo+bestaudio[format_id*=jpn]/bestvideo+bestaudio/best";
+                        }
+                        else
+                        {
+                            string cleanStudio = SanitizeName(dubName).ToLowerInvariant();
+                            formatCode = $"bestvideo+bestaudio[format_id*={cleanStudio}]/bestvideo+bestaudio[language^=ru]/bestvideo+bestaudio[format_id*=rus]/bestvideo+bestaudio/best";
+                        }
+                    }
+
+                    var qItem = new DownloadQueueItem
+                    {
+                        Title = itemTitle,
+                        Url = resolvedUrl,
+                        FormatCode = formatCode,
+                        DestinationFolder = downloadFolder,
+                        DownloadSubtitles = downloadSubs,
+                        SubtitleTracks = playerToUse?.Subtitles != null && playerToUse.Subtitles.Count > 0
+                            ? new List<SubtitleTrackInfo>(playerToUse.Subtitles)
+                            : new List<SubtitleTrackInfo>(ep.Subtitles)
+                    };
+
+                    _queueManager.Enqueue(qItem);
+                    enqueuedCount++;
                 }
 
-                var qItem = new DownloadQueueItem
+                if (enqueuedCount == 0)
                 {
-                    Title = itemTitle,
-                    Url = resolvedUrl,
-                    FormatCode = formatCode,
-                    DestinationFolder = downloadFolder,
-                    DownloadSubtitles = downloadSubs,
-                    SubtitleTracks = playerToUse?.Subtitles != null && playerToUse.Subtitles.Count > 0
-                        ? new List<SubtitleTrackInfo>(playerToUse.Subtitles)
-                        : new List<SubtitleTrackInfo>(ep.Subtitles)
-                };
+                    if (AnimeDrawerFallbackText != null)
+                    {
+                        AnimeDrawerFallbackText.Text = "❌ Видеопоток недоступен (плеер вернул 404: контент удален на сервере источника)";
+                        AnimeDrawerFallbackText.Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(244, 63, 94));
+                    }
+                    if (AnimeDownloadSelectedButton != null)
+                    {
+                        AnimeDownloadSelectedButton.Content = "❌ Поток недоступен на сервере";
+                        AnimeDownloadSelectedButton.IsEnabled = true;
+                    }
+                    System.Windows.MessageBox.Show(
+                        "К сожалению, видеопоток недоступен на сервере источника (Alloha CDN: контент удален или заблокирован правообладателем).\n\nПопробуйте другую озвучку или альтернативный источник.",
+                        "Видеофайл не найден (404)",
+                        System.Windows.MessageBoxButton.OK,
+                        System.Windows.MessageBoxImage.Warning);
+                    return;
+                }
 
-                _queueManager.Enqueue(qItem);
-                enqueuedCount++;
+                string label = _currentAnimeSeries.IsMovie ? "Фильм добавлен в очередь! 🎬" : $"Добавлено в очередь: {enqueuedCount} серий! 🎬";
+                ShowToast(label);
+                CloseAnimeDrawer();
             }
-
-            if (enqueuedCount == 0)
+            finally
             {
-                ShowToast("Не удалось получить прямую ссылку на видеопоток. Возможно, плеер недоступен или заблокирован.");
-                return;
+                if (AnimeDownloadSelectedButton != null && AnimeDownloadSelectedButton.Content?.ToString() == "⏳ Поиск потока...")
+                {
+                    AnimeDownloadSelectedButton.Content = origBtnText;
+                    AnimeDownloadSelectedButton.IsEnabled = true;
+                }
             }
-
-            string label = _currentAnimeSeries.IsMovie ? "Фильм добавлен в очередь! 🎬" : $"Добавлено в очередь: {enqueuedCount} серий! 🎬";
-            ShowToast(label);
-            CloseAnimeDrawer();
         }
 
         private void OpenAnimeDrawer()
