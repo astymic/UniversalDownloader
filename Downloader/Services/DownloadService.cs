@@ -1383,7 +1383,9 @@ namespace UniversalDownloader.Services
                 StandardErrorEncoding = System.Text.Encoding.UTF8
             };
             psi.ArgumentList.Add("-y");
-            // Use dedicated options — no embedded newlines, no quoting issues
+            // Pass UA and Referer as dedicated ffmpeg options (no embedded newlines).
+            // Origin must be passed via -headers; a single-header string ending with \r\n
+            // is required by the CDN. Confirmed working via direct ffmpeg test.
             psi.ArgumentList.Add("-user_agent");
             psi.ArgumentList.Add(ua);
             psi.ArgumentList.Add("-referer");

@@ -320,6 +320,35 @@ namespace UniversalDownloader.Services
                             string downloadUrl = nextItem.Url;
                             string? overrideTitle = null;
 
+                            // For items with short-lived token URLs (e.g. Alloha/vkvideo.cloud),
+                            // re-resolve a fresh URL before each attempt so retries don't fail
+                            // with 400/403 due to an expired token from the original resolution.
+                            if (nextItem.ResolveUrlAsync != null)
+                            {
+                                Application.Current?.Dispatcher?.Invoke(() =>
+                                {
+                                    nextItem.StatusText = "Re-resolving stream URL\u2026";
+                                });
+                                try
+                                {
+                                    string? freshUrl = await nextItem.ResolveUrlAsync(cts.Token);
+                                    if (!string.IsNullOrWhiteSpace(freshUrl))
+                                    {
+                                        downloadUrl = freshUrl;
+                                        Application.Current?.Dispatcher?.Invoke(() => { nextItem.Url = freshUrl; });
+                                    }
+                                    else
+                                    {
+                                        throw new Exception("Stream URL could not be resolved \u2014 CDN returned no URL.");
+                                    }
+                                }
+                                catch (OperationCanceledException) { throw; }
+                                catch (Exception resolveEx)
+                                {
+                                    throw new Exception($"Failed to get fresh stream URL: {resolveEx.Message}", resolveEx);
+                                }
+                            }
+
                             if (isSpotify)
                             {
                                 if (nextItem.Title.Contains("Resolving title") || nextItem.Title.StartsWith("Spotify Track #") || nextItem.Title == "Spotify Track")

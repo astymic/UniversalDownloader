@@ -195,6 +195,14 @@ namespace UniversalDownloader.Models
         public string? FileSizeString { get; set; }
         public string DisplayPathOrUrl => !string.IsNullOrEmpty(RelativePath) ? RelativePath : Url;
 
+        /// <summary>
+        /// Optional delegate that re-resolves a fresh download URL for this item.
+        /// Set for Alloha/vkvideo.cloud items whose token-signed URLs expire within minutes.
+        /// When present, the queue processor calls this before each download attempt
+        /// (including Retry) instead of using the stale <see cref="Url"/>.
+        /// </summary>
+        public System.Func<System.Threading.CancellationToken, System.Threading.Tasks.Task<string?>>? ResolveUrlAsync { get; set; }
+
         public void UpdatePlatformFromUrl()
         {
             if (string.IsNullOrWhiteSpace(_url)) return;

@@ -501,6 +501,28 @@ namespace UniversalDownloader
                             : new List<SubtitleTrackInfo>(ep.Subtitles)
                     };
 
+                    // Alloha/vkvideo.cloud token-signed URLs expire in minutes.
+                    // Attach a re-resolver so the queue processor (and Retry) always fetches a fresh URL.
+                    if (resolvedUrl.Contains("vkvideo.cloud", StringComparison.OrdinalIgnoreCase) ||
+                        resolvedUrl.Contains("cdnlbox", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var capturedEp = ep;
+                        var capturedSlug = _currentAnimeSeries.Slug;
+                        qItem.ResolveUrlAsync = async (ct) =>
+                        {
+                            try
+                            {
+                                var (freshUrl, _) = await _newDeafService.ResolveEpisodeDownloadUrlAsync(capturedEp, capturedSlug);
+                                return freshUrl;
+                            }
+                            catch (Exception ex)
+                            {
+                                Debug.WriteLine($"[Alloha ResolveUrlAsync] Re-resolution failed: {ex.Message}");
+                                return null;
+                            }
+                        };
+                    }
+
                     _queueManager.Enqueue(qItem);
                     enqueuedCount++;
                 }
