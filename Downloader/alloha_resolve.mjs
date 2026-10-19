@@ -15,13 +15,21 @@ import { createServer }                 from 'net';
 import { existsSync, mkdirSync, cpSync, rmSync } from 'fs';
 import { join, dirname }                from 'path';
 
-const newDeafUrl = process.argv[2];
+let newDeafUrl = process.argv[2];
 const timeoutMs  = parseInt(process.argv[3] || '40000', 10);
 
 if (!newDeafUrl) {
   process.stderr.write('ERROR: No URL provided\n');
   process.exit(1);
 }
+
+// Normalize rotating daily NewDeaf subdomains (e.g. 17oct.newdeaf.co -> today's 19oct.newdeaf.co)
+try {
+  const months = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+  const now = new Date();
+  const todaySub = `${String(now.getUTCDate()).padStart(2, '0')}${months[now.getUTCMonth()]}`;
+  newDeafUrl = newDeafUrl.replace(/https?:\/\/(?:[0-9]{1,2}[a-z]{3}\.)?newdeaf\.co/i, `https://${todaySub}.newdeaf.co`);
+} catch {}
 
 const chromePath = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const realProfile = join(

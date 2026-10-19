@@ -34,6 +34,21 @@ namespace UniversalDownloader.Services
             return Regex.IsMatch(url, @"https?://(?:[a-z0-9_-]+\.)?(?:newdeaf|deaf-mirror)\.[a-z]{2,8}/", RegexOptions.IgnoreCase);
         }
 
+        public static string NormalizeUrl(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return url;
+            try
+            {
+                if (Regex.IsMatch(url, @"https?://(?:[a-z0-9_-]+\.)?newdeaf\.co", RegexOptions.IgnoreCase))
+                {
+                    string todaySubdomain = DateTime.UtcNow.ToString("ddMMM", System.Globalization.CultureInfo.InvariantCulture).ToLowerInvariant();
+                    return Regex.Replace(url, @"https?://(?:[a-z0-9_-]+\.)?newdeaf\.co", $"https://{todaySubdomain}.newdeaf.co", RegexOptions.IgnoreCase);
+                }
+            }
+            catch { }
+            return url;
+        }
+
         private static async Task<string?> FetchPageHtmlAsync(string url, string? referer = null, CancellationToken cancellationToken = default)
         {
             try
@@ -123,6 +138,7 @@ namespace UniversalDownloader.Services
 
         public async Task<AnimeSeriesInfo?> FetchSeriesAsync(string url, CancellationToken cancellationToken = default)
         {
+            url = NormalizeUrl(url);
             string? html = await FetchPageHtmlAsync(url, null, cancellationToken);
             if (string.IsNullOrWhiteSpace(html))
             {
@@ -915,6 +931,7 @@ namespace UniversalDownloader.Services
             string pageReferer,
             CancellationToken cancellationToken = default)
         {
+            pageReferer = NormalizeUrl(pageReferer);
             if (episode.Players == null || episode.Players.Count == 0)
             {
                 if (episode.SelectedPlayer != null)
