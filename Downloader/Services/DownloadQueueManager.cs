@@ -143,6 +143,14 @@ namespace UniversalDownloader.Services
             var item = _items.FirstOrDefault(x => x.Id == itemId);
             if (item != null && (item.Status == QueueItemStatus.Failed || item.Status == QueueItemStatus.Canceled))
             {
+                // Force re-resolution on retry by marking URL as expired.
+                // Token-signed CDN URLs (Alloha/vkvideo.cloud) expire in minutes,
+                // so the stored URL is almost certainly stale after a failure/cancel.
+                if (item.ResolveUrlAsync != null)
+                {
+                    item.ResolvedAt = DateTime.MinValue;
+                }
+
                 Application.Current?.Dispatcher?.Invoke(() =>
                 {
                     item.Status = QueueItemStatus.Queued;

@@ -1402,6 +1402,18 @@ namespace UniversalDownloader.Services
             psi.ArgumentList.Add("https://allo.cdnlbox.club/");
             psi.ArgumentList.Add("-headers");
             psi.ArgumentList.Add("Origin: https://allo.cdnlbox.club\r\n");
+            // Reconnect options: allow ffmpeg to retry dropped connections and segments
+            // instead of stalling or aborting mid-stream.
+            psi.ArgumentList.Add("-reconnect");
+            psi.ArgumentList.Add("1");
+            psi.ArgumentList.Add("-reconnect_streamed");
+            psi.ArgumentList.Add("1");
+            psi.ArgumentList.Add("-reconnect_delay_max");
+            psi.ArgumentList.Add("10");
+            psi.ArgumentList.Add("-reconnect_at_eof");
+            psi.ArgumentList.Add("1");
+            psi.ArgumentList.Add("-timeout");
+            psi.ArgumentList.Add("30000000"); // 30s in microseconds
             psi.ArgumentList.Add("-i");
             psi.ArgumentList.Add(url);
             psi.ArgumentList.Add("-c");
