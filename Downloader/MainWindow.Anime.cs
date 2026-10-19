@@ -489,6 +489,12 @@ namespace UniversalDownloader
                         }
                     }
 
+                    if (resolvedUrl.Contains("vkvideo.cloud", StringComparison.OrdinalIgnoreCase) ||
+                        resolvedUrl.Contains("cdnlbox", StringComparison.OrdinalIgnoreCase))
+                    {
+                        formatCode = "best";
+                    }
+
                     var qItem = new DownloadQueueItem
                     {
                         Title = itemTitle,

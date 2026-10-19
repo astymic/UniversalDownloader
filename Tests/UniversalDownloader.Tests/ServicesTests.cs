@@ -1085,6 +1085,23 @@ namespace UniversalDownloader.Tests
             Assert.StartsWith("https://ceramet.net/", decodedUrl, StringComparison.OrdinalIgnoreCase);
             Assert.EndsWith("index.m3u8", decodedUrl, StringComparison.OrdinalIgnoreCase);
         }
+
+        [Fact]
+        public async Task NewDeafService_Alloha_Resolve_SpiderMan_ReturnsCleanUrl()
+        {
+            var service = new NewDeafService();
+            string url = "https://19oct.newdeaf.co/film/13577-chelovek-pauk-novyj-den-2026-subtitry.html";
+            var series = await service.FetchSeriesAsync(url);
+            Assert.NotNull(series);
+            var dub = series.Dubs.FirstOrDefault(d => d.Name.Contains("4K", StringComparison.OrdinalIgnoreCase));
+            Assert.NotNull(dub);
+            var ep = dub.Episodes[0];
+            var (streamUrl, usedPlayer) = await service.ResolveEpisodeDownloadUrlAsync(ep, series.Slug);
+            Assert.NotNull(streamUrl);
+            Assert.DoesNotContain(" or ", streamUrl);
+            Assert.StartsWith("https://", streamUrl);
+            Assert.EndsWith(".m3u8", streamUrl);
+        }
     }
 }
 

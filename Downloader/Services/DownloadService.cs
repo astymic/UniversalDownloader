@@ -735,15 +735,30 @@ namespace UniversalDownloader.Services
 
             url = CleanUrl(url);
 
-            // Alloha/vkvideo.cloud HLS: use ffmpeg directly — yt-dlp's generic extractor gets HTTP 403
-            // because the CDN checks request headers during m3u8 manifest fetch (not just segment fetch).
+            // Alloha/vkvideo.cloud HLS: use yt-dlp with native HLS downloader and CDN headers;
+            // fall back to ffmpeg if yt-dlp encounters an error.
             if (!extractAudio && !useTrimming &&
                 (url.Contains("vkvideo.cloud", StringComparison.OrdinalIgnoreCase) ||
                  url.Contains("cdnlbox", StringComparison.OrdinalIgnoreCase)))
             {
-                return await DownloadAllohaHlsWithFfmpegAsync(
-                    url, tempDownloadFolder, finalDestinationFolder,
-                    overrideFileName, cancellationToken, progressCallback);
+                try
+                {
+                    return await ExecuteYtDlpDownloadAsync(
+                        url, formatSelection ?? "best", tempDownloadFolder, finalDestinationFolder,
+                        extractAudio, audioFormat, useTrimming, trimStartSeconds, trimEndSeconds,
+                        cancellationToken, overrideFileName, null, progressCallback);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ytEx)
+                {
+                    Debug.WriteLine($"[DownloadService] yt-dlp failed for Alloha HLS: {ytEx.Message}. Falling back to ffmpeg...");
+                    return await DownloadAllohaHlsWithFfmpegAsync(
+                        url, tempDownloadFolder, finalDestinationFolder,
+                        overrideFileName, cancellationToken, progressCallback);
+                }
             }
 
             // If it's a Spotify / search query, prepare multi-attempt search queries
@@ -1403,30 +1418,24 @@ namespace UniversalDownloader.Services
             psi.ArgumentList.Add("-headers");
             psi.ArgumentList.Add("Origin: https://allo.cdnlbox.club\r\n");
             // Reconnect options: allow ffmpeg to retry dropped connections and segments
-            // instead of stalling or aborting mid-stream.
+            // instead of stalling or aborting mid-stream. (Never use -reconnect_at_eof on HLS as it causes stack overflow crashes).
             psi.ArgumentList.Add("-reconnect");
             psi.ArgumentList.Add("1");
             psi.ArgumentList.Add("-reconnect_streamed");
             psi.ArgumentList.Add("1");
             psi.ArgumentList.Add("-reconnect_delay_max");
-            psi.ArgumentList.Add("10");
-            psi.ArgumentList.Add("-reconnect_at_eof");
-            psi.ArgumentList.Add("1");
-            psi.ArgumentList.Add("-timeout");
-            psi.ArgumentList.Add("30000000"); // 30s in microseconds
+            psi.ArgumentList.Add("5");
             psi.ArgumentList.Add("-i");
             psi.ArgumentList.Add(url);
             psi.ArgumentList.Add("-c");
             psi.ArgumentList.Add("copy");
-            psi.ArgumentList.Add("-bsf:a");
-            psi.ArgumentList.Add("aac_adtstoasc");
             psi.ArgumentList.Add("-movflags");
             psi.ArgumentList.Add("+faststart");
             psi.ArgumentList.Add(outputFile);
 
             ReportFfmpegProgress("Downloading via ffmpeg...", 0, true);
 
-            var stderrBuf = new System.Text.StringBuilder();
+            var lastErrorLines = new System.Collections.Concurrent.ConcurrentQueue<string>();
             double lastPct = 0;
 
             // Try to get total duration from ffmpeg stderr for progress calculation
@@ -1440,7 +1449,8 @@ namespace UniversalDownloader.Services
                     process.ErrorDataReceived += (s, e) =>
                     {
                         if (e.Data == null) return;
-                        stderrBuf.AppendLine(e.Data);
+                        lastErrorLines.Enqueue(e.Data);
+                        while (lastErrorLines.Count > 40) lastErrorLines.TryDequeue(out _);
 
                         // Parse Duration line to get total length
                         if (totalSeconds == 0)
@@ -1489,19 +1499,26 @@ namespace UniversalDownloader.Services
                     {
                         await process.WaitForExitAsync(cancellationToken);
                     }
-                    catch (TaskCanceledException)
+                    catch (OperationCanceledException)
                     {
-                        if (!process.HasExited) process.Kill(true);
+                        try { if (!process.HasExited) process.Kill(true); } catch { }
+                        try { Directory.Delete(jobTempFolder, true); } catch { }
+                        throw;
+                    }
+
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        try { if (!process.HasExited) process.Kill(true); } catch { }
                         try { Directory.Delete(jobTempFolder, true); } catch { }
                         throw new OperationCanceledException();
                     }
 
                     if (process.ExitCode != 0)
                     {
-                        string stderr = stderrBuf.ToString();
+                        string stderr = string.Join("\n", lastErrorLines);
                         Debug.WriteLine($"ffmpeg HLS stderr: {stderr}");
                         // Extract last meaningful error line
-                        string? errLine = stderr.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                        string? errLine = lastErrorLines
                             .LastOrDefault(l => l.Contains("Error") || l.Contains("error") || l.Contains("Invalid") || l.Contains("No such"))?.Trim();
                         throw new Exception($"ffmpeg exited with code {process.ExitCode}. {errLine ?? ""}".Trim('.', ' '));
                     }
@@ -1564,7 +1581,7 @@ namespace UniversalDownloader.Services
                 psi.ArgumentList.Add("https://allo.cdnlbox.club/");
                 psi.ArgumentList.Add("--add-header");
                 psi.ArgumentList.Add("Origin:https://allo.cdnlbox.club");
-                psi.ArgumentList.Add("--hls-prefer-ffmpeg");
+                psi.ArgumentList.Add("--hls-prefer-native");
             }
             else
             {
