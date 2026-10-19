@@ -267,11 +267,11 @@ namespace UniversalDownloader.Services
                         !string.IsNullOrWhiteSpace(referer) ? referer : allohaUrl,
                         cancellationToken);
                     if (!string.IsNullOrWhiteSpace(cdpResult))
-                        return cdpResult;
+                        return CleanStreamUrl(cdpResult);
                     return null;
                 }
 
-                return ExtractBestM3u8FromResponse(interceptedRespBody);
+                return CleanStreamUrl(ExtractBestM3u8FromResponse(interceptedRespBody));
             }
             catch (Exception ex)
             {
@@ -284,7 +284,7 @@ namespace UniversalDownloader.Services
                         !string.IsNullOrWhiteSpace(referer) ? referer : allohaUrl,
                         cancellationToken);
                     if (!string.IsNullOrWhiteSpace(cdpResult))
-                        return cdpResult;
+                        return CleanStreamUrl(cdpResult);
                 }
                 catch (Exception cdpEx)
                 {
@@ -384,6 +384,8 @@ namespace UniversalDownloader.Services
                     .Select(l => l.Trim())
                     .LastOrDefault(l => l.StartsWith("http")) ?? "";
 
+                m3u8 = CleanStreamUrl(m3u8) ?? "";
+
                 if (!string.IsNullOrEmpty(m3u8))
                 {
                     Console.WriteLine($"[AllohaResolverService] Node CDP success: {m3u8.Substring(0, Math.Min(100, m3u8.Length))}...");
@@ -478,7 +480,7 @@ namespace UniversalDownloader.Services
                     {
                         foreach (var prop in qualityElem.EnumerateObject())
                         {
-                            string url = prop.Value.GetString() ?? "";
+                            string url = CleanStreamUrl(prop.Value.GetString()) ?? "";
                             if (string.IsNullOrEmpty(url)) continue;
 
                             int score = GetQualityScore(prop.Name);
@@ -493,7 +495,7 @@ namespace UniversalDownloader.Services
                     {
                         if (srcElem.ValueKind == JsonValueKind.String)
                         {
-                            string url = srcElem.GetString() ?? "";
+                            string url = CleanStreamUrl(srcElem.GetString()) ?? "";
                             if (!string.IsNullOrEmpty(url) && bestQualityScore < 0)
                             {
                                 bestUrl = url;
@@ -504,7 +506,7 @@ namespace UniversalDownloader.Services
                         {
                             foreach (var prop in srcElem.EnumerateObject())
                             {
-                                string url = prop.Value.GetString() ?? "";
+                                string url = CleanStreamUrl(prop.Value.GetString()) ?? "";
                                 if (string.IsNullOrEmpty(url)) continue;
 
                                 int score = GetQualityScore(prop.Name);
@@ -518,12 +520,27 @@ namespace UniversalDownloader.Services
                     }
                 }
 
-                return bestUrl;
+                return CleanStreamUrl(bestUrl);
             }
             catch
             {
                 return null;
             }
+        }
+
+        public static string? CleanStreamUrl(string? url)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return url;
+            url = url.Trim();
+            if (url.Contains(" or ", StringComparison.OrdinalIgnoreCase))
+            {
+                var parts = url.Split(new[] { " or ", " OR " }, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length > 0)
+                {
+                    url = parts[0].Trim();
+                }
+            }
+            return url;
         }
 
         private static int GetQualityScore(string qualityLabel)

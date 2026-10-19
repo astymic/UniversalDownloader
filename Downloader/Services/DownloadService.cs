@@ -148,6 +148,14 @@ namespace UniversalDownloader.Services
         {
             if (string.IsNullOrWhiteSpace(url)) return url;
             string clean = url.Trim();
+            if (clean.Contains(" or ", StringComparison.OrdinalIgnoreCase))
+            {
+                var parts = clean.Split(new[] { " or ", " OR " }, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length > 0)
+                {
+                    clean = parts[0].Trim();
+                }
+            }
             if (IsInstagramLink(clean))
             {
                 int qIdx = clean.IndexOf('?');
@@ -1351,6 +1359,8 @@ namespace UniversalDownloader.Services
                 if (progressCallback != null) progressCallback.Report(args);
                 else ProgressChanged?.Invoke(this, args);
             }
+
+            url = CleanUrl(url);
 
             if (!_dependencyManager.IsFfmpegReady && !File.Exists(_dependencyManager.FfmpegExecutablePath))
             {

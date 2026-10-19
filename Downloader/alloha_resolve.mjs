@@ -90,6 +90,9 @@ function extractM3u8(body) {
     const match = body.match(/https?:\/\/[^"'\s\\]+\.m3u8(?:[^"'\s\\]*)?/);
     if (match) m3u8 = match[0];
   }
+  if (m3u8 && typeof m3u8 === 'string' && m3u8.includes(' or ')) {
+    m3u8 = m3u8.split(/\s+or\s+/i)[0].trim();
+  }
   return m3u8;
 }
 

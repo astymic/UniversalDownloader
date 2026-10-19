@@ -3650,18 +3650,25 @@
 
                                                 <!-- Status & URL line -->
                                                 <Grid Grid.Row="2">
-                                                    <TextBlock Text="{Binding StatusText}" 
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0"
+                                                               Text="{Binding StatusText}" 
                                                                Foreground="{StaticResource TextSecondaryBrush}" 
                                                                FontSize="11.5" 
                                                                HorizontalAlignment="Left"
-                                                               TextTrimming="CharacterEllipsis"/>
-                                                    <TextBlock Text="{Binding DisplayPathOrUrl}" 
+                                                               TextTrimming="CharacterEllipsis"
+                                                               Margin="0,0,10,0"/>
+                                                    <TextBlock Grid.Column="1"
+                                                               Text="{Binding DisplayPathOrUrl}" 
                                                                Foreground="#71717A" 
                                                                FontSize="11" 
                                                                HorizontalAlignment="Right" 
                                                                TextTrimming="CharacterEllipsis" 
                                                                ToolTip="{Binding DisplayPathOrUrl}"
-                                                               MaxWidth="320"/>
+                                                               MaxWidth="300"/>
                                                 </Grid>
                                             </Grid>
 

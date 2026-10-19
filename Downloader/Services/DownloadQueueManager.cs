@@ -321,9 +321,9 @@ namespace UniversalDownloader.Services
                             string? overrideTitle = null;
 
                             // For items with short-lived token URLs (e.g. Alloha/vkvideo.cloud),
-                            // re-resolve a fresh URL before each attempt so retries don't fail
-                            // with 400/403 due to an expired token from the original resolution.
-                            if (nextItem.ResolveUrlAsync != null)
+                            // re-resolve a fresh URL if the URL is older than 2 minutes, on retry, or if empty.
+                            bool isStale = (DateTime.UtcNow - nextItem.ResolvedAt) > TimeSpan.FromMinutes(2);
+                            if (nextItem.ResolveUrlAsync != null && (isStale || string.IsNullOrWhiteSpace(downloadUrl)))
                             {
                                 Application.Current?.Dispatcher?.Invoke(() =>
                                 {
@@ -335,6 +335,7 @@ namespace UniversalDownloader.Services
                                     if (!string.IsNullOrWhiteSpace(freshUrl))
                                     {
                                         downloadUrl = freshUrl;
+                                        nextItem.ResolvedAt = DateTime.UtcNow;
                                         Application.Current?.Dispatcher?.Invoke(() => { nextItem.Url = freshUrl; });
                                     }
                                     else

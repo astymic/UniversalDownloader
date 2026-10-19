@@ -203,6 +203,11 @@ namespace UniversalDownloader.Models
         /// </summary>
         public System.Func<System.Threading.CancellationToken, System.Threading.Tasks.Task<string?>>? ResolveUrlAsync { get; set; }
 
+        /// <summary>
+        /// Timestamp when the download URL was resolved. Used to decide if re-resolution is needed.
+        /// </summary>
+        public DateTime ResolvedAt { get; set; } = DateTime.UtcNow;
+
         public void UpdatePlatformFromUrl()
         {
             if (string.IsNullOrWhiteSpace(_url)) return;

@@ -959,10 +959,12 @@ namespace UniversalDownloader.Services
                     {
                         if (!string.IsNullOrWhiteSpace(player.StreamUrl))
                         {
-                            bool reachable = await IsStreamReachableAsync(player.StreamUrl);
+                            string clean = CleanStreamUrl(player.StreamUrl) ?? "";
+                            bool reachable = await IsStreamReachableAsync(clean);
                             if (reachable)
                             {
-                                return (player.StreamUrl, player);
+                                player.StreamUrl = clean;
+                                return (clean, player);
                             }
                             Debug.WriteLine($"[NewDeafService] NextEmbed stream unreachable, trying fallback for ep {episode.EpisodeNumber}");
                         }
@@ -994,7 +996,8 @@ namespace UniversalDownloader.Services
 
                         if (!string.IsNullOrWhiteSpace(streamUrl))
                         {
-                            bool reachable = await IsStreamReachableAsync(streamUrl);
+                            streamUrl = CleanStreamUrl(streamUrl);
+                            bool reachable = await IsStreamReachableAsync(streamUrl!);
                             if (reachable)
                             {
                                 player.StreamUrl = streamUrl;
@@ -1010,6 +1013,7 @@ namespace UniversalDownloader.Services
                             var resolved = await _allohaResolver.ResolveStreamUrlAsync(player.IframeUrl, pageReferer, cancellationToken);
                             if (!string.IsNullOrWhiteSpace(resolved))
                             {
+                                resolved = CleanStreamUrl(resolved);
                                 // Alloha CDN URLs are token-signed — trust the resolved URL directly
                                 // (a plain HTTP GET check often fails due to missing auth context)
                                 player.StreamUrl = resolved;
@@ -1029,7 +1033,27 @@ namespace UniversalDownloader.Services
             var fallback = sortedPlayers.FirstOrDefault(p => !string.IsNullOrWhiteSpace(p.StreamUrl) &&
                 (p.StreamUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) || p.StreamUrl.Contains(".mp4", StringComparison.OrdinalIgnoreCase)));
 
-            return (fallback?.StreamUrl, fallback);
+            string? fallbackUrl = CleanStreamUrl(fallback?.StreamUrl);
+            if (fallback != null && fallbackUrl != null)
+            {
+                fallback.StreamUrl = fallbackUrl;
+            }
+            return (fallbackUrl, fallback);
+        }
+
+        private static string? CleanStreamUrl(string? url)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return url;
+            url = url.Trim();
+            if (url.Contains(" or ", StringComparison.OrdinalIgnoreCase))
+            {
+                var parts = url.Split(new[] { " or ", " OR " }, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length > 0)
+                {
+                    url = parts[0].Trim();
+                }
+            }
+            return url;
         }
 
         private static readonly byte[] GencitKey = Convert.FromBase64String("eHUwdktUTDR3SkJ1VTJqNw=="); // "xu0vKTL4wJBuU2j7"
