@@ -35,7 +35,7 @@ namespace UniversalDownloader.Services
 
         public async Task<bool> WaitForInitializationAsync(CancellationToken cancellationToken = default)
         {
-            if (IsInitialized) return IsYtDlpReady;
+            if (IsInitialized || IsYtDlpReady) return IsYtDlpReady;
             try
             {
                 await _initializationTcs.Task.WaitAsync(cancellationToken).ConfigureAwait(false);

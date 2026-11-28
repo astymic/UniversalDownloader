@@ -483,7 +483,7 @@ namespace UniversalDownloader
                 {
                     bool youtubeSpecificConditionsMet = true;
                     string currentUrl = UrlTextBox?.Text ?? string.Empty;
-                    bool isYtDlpLink = _downloadService.IsYouTubeLink(currentUrl) || _downloadService.IsInstagramLink(currentUrl) || _downloadService.IsSocialVideoLink(currentUrl);
+                    bool isYtDlpLink = _downloadService.IsYouTubeLink(currentUrl) || _downloadService.IsInstagramLink(currentUrl) || _downloadService.IsSocialVideoLink(currentUrl) || _downloadService.IsSoundCloudLink(currentUrl);
                     if (isYtDlpLink)
                     {
                         youtubeSpecificConditionsMet = (_dependencyManager.IsYtDlpReady || !_dependencyManager.IsInitialized) && (YouTubeQualityComboBox?.SelectedItem != null) && (QualitySection?.Visibility == Visibility.Visible);
@@ -502,7 +502,7 @@ namespace UniversalDownloader
                 if (YouTubeQualityComboBox != null)
                 {
                     string currentUrl = UrlTextBox?.Text ?? string.Empty;
-                    bool isYtDlpLink = _downloadService.IsYouTubeLink(currentUrl) || _downloadService.IsInstagramLink(currentUrl) || _downloadService.IsSocialVideoLink(currentUrl);
+                    bool isYtDlpLink = _downloadService.IsYouTubeLink(currentUrl) || _downloadService.IsInstagramLink(currentUrl) || _downloadService.IsSocialVideoLink(currentUrl) || _downloadService.IsSoundCloudLink(currentUrl);
                     YouTubeQualityComboBox.IsEnabled = canInputUrl && isYtDlpLink && YouTubeQualityComboBox.HasItems;
                 }
 
@@ -943,7 +943,13 @@ namespace UniversalDownloader
                         bool isAgeRestricted = info.Title.StartsWith("AgeRestricted:", StringComparison.OrdinalIgnoreCase);
                         string displayTitle = isAgeRestricted ? info.Title.Substring("AgeRestricted:".Length) : info.Title;
 
-                        var fallbackQualities = new List<YouTubeQualityItem>
+                        var fallbackQualities = isAgeRestricted ? new List<YouTubeQualityItem>
+                        {
+                            new YouTubeQualityItem { Label = "Audio Track via SoundCloud (MP3)", FormatCode = "bestaudio/best", IsAudioOnly = true, AudioFormat = "mp3", SortPriority = 9999 },
+                            new YouTubeQualityItem { Label = "Audio Track via SoundCloud (Original)", FormatCode = "bestaudio/best", IsAudioOnly = true, AudioFormat = "best", SortPriority = 9998 },
+                            new YouTubeQualityItem { Label = "Audio Track via SoundCloud (FLAC)", FormatCode = "bestaudio/best", IsAudioOnly = true, AudioFormat = "flac", SortPriority = 9997 },
+                            new YouTubeQualityItem { Label = "YouTube Video (Requires cookies.txt)", FormatCode = "bestvideo+bestaudio/best", IsAudioOnly = false, AudioFormat = "best", SortPriority = 100 }
+                        } : new List<YouTubeQualityItem>
                         {
                             new YouTubeQualityItem { Label = "Best Available Quality", FormatCode = "bestvideo+bestaudio/best", IsAudioOnly = false, AudioFormat = "best", SortPriority = 9999 },
                             new YouTubeQualityItem { Label = "Best Audio Only", FormatCode = "bestaudio/best", IsAudioOnly = true, AudioFormat = "best", SortPriority = 49 },
@@ -955,7 +961,7 @@ namespace UniversalDownloader
                         YouTubeQualityComboBox.SelectedIndex = 0;
 
                         string statusMsg = isAgeRestricted 
-                            ? "Age-restricted video. Provide cookies.txt in Downloads/UniversalDownloader if download fails." 
+                            ? "Age-restricted on YouTube. Will search & download from SoundCloud." 
                             : "Ready to download. Click Start Download.";
                         ApplyPreviewDiscoveredTitle(displayTitle, statusMsg);
                         return;
@@ -969,7 +975,16 @@ namespace UniversalDownloader
                         string? oembedTitle = await _downloadService.GetYouTubeOEmbedTitleAsync(url);
                         if (!string.IsNullOrWhiteSpace(oembedTitle))
                         {
-                            var fallbackQualities = new List<YouTubeQualityItem>
+                            bool isAge = ex.Message.Contains("Sign in to confirm your age", StringComparison.OrdinalIgnoreCase) ||
+                                         ex.Message.Contains("age-restricted", StringComparison.OrdinalIgnoreCase);
+
+                            var fallbackQualities = isAge ? new List<YouTubeQualityItem>
+                            {
+                                new YouTubeQualityItem { Label = "Audio Track via SoundCloud (MP3)", FormatCode = "bestaudio/best", IsAudioOnly = true, AudioFormat = "mp3", SortPriority = 9999 },
+                                new YouTubeQualityItem { Label = "Audio Track via SoundCloud (Original)", FormatCode = "bestaudio/best", IsAudioOnly = true, AudioFormat = "best", SortPriority = 9998 },
+                                new YouTubeQualityItem { Label = "Audio Track via SoundCloud (FLAC)", FormatCode = "bestaudio/best", IsAudioOnly = true, AudioFormat = "flac", SortPriority = 9997 },
+                                new YouTubeQualityItem { Label = "YouTube Video (Requires cookies.txt)", FormatCode = "bestvideo+bestaudio/best", IsAudioOnly = false, AudioFormat = "best", SortPriority = 100 }
+                            } : new List<YouTubeQualityItem>
                             {
                                 new YouTubeQualityItem { Label = "Best Available Quality", FormatCode = "bestvideo+bestaudio/best", IsAudioOnly = false, AudioFormat = "best", SortPriority = 9999 },
                                 new YouTubeQualityItem { Label = "Best Audio Only", FormatCode = "bestaudio/best", IsAudioOnly = true, AudioFormat = "best", SortPriority = 49 },
@@ -980,10 +995,8 @@ namespace UniversalDownloader
                             QualitySection.Visibility = Visibility.Visible;
                             YouTubeQualityComboBox.SelectedIndex = 0;
 
-                            bool isAge = ex.Message.Contains("Sign in to confirm your age", StringComparison.OrdinalIgnoreCase) ||
-                                         ex.Message.Contains("age-restricted", StringComparison.OrdinalIgnoreCase);
                             string statusMsg = isAge 
-                                ? "Age-restricted video. Provide cookies.txt in Downloads/UniversalDownloader if download fails." 
+                                ? "Age-restricted on YouTube. Will search & download from SoundCloud." 
                                 : "Ready to download. Click Start Download.";
                             ApplyPreviewDiscoveredTitle(oembedTitle, statusMsg);
                             return;
@@ -1016,6 +1029,49 @@ namespace UniversalDownloader
                     FileNameTextBlock.Text = "Failed to load video info";
                     FileNameTextBlock.Visibility = Visibility.Visible;
                 }
+            }
+            else if (_downloadService.IsSoundCloudLink(url))
+            {
+                if (!_isDownloadingFile)
+                {
+                    FileNameTextBlock.Text = "Resolving SoundCloud track...";
+                    FileNameTextBlock.Visibility = Visibility.Visible;
+                    StatusTextBlock.Text = "Fetching SoundCloud track metadata...";
+                }
+
+                var (scTitle, scDuration) = await _downloadService.GetSoundCloudMetadataAsync(url);
+                string finalTitle = !string.IsNullOrWhiteSpace(scTitle) ? scTitle : "SoundCloud Track";
+
+                var audioQualities = new List<YouTubeQualityItem>
+                {
+                    new YouTubeQualityItem { Label = "Download as MP3", FormatCode = "bestaudio/best", IsAudioOnly = true, AudioFormat = "mp3", SortPriority = 9999 },
+                    new YouTubeQualityItem { Label = "Best Audio (Original)", FormatCode = "bestaudio/best", IsAudioOnly = true, AudioFormat = "best", SortPriority = 9998 },
+                    new YouTubeQualityItem { Label = "Download as FLAC", FormatCode = "bestaudio/best", IsAudioOnly = true, AudioFormat = "flac", SortPriority = 9997 }
+                };
+                YouTubeQualityComboBox.ItemsSource = audioQualities;
+                QualitySection.Visibility = Visibility.Visible;
+                YouTubeQualityComboBox.SelectedIndex = 0;
+
+                if (scDuration.HasValue && scDuration.Value > 0)
+                {
+                    VideoDurationInSeconds = scDuration.Value;
+                    TrimStartTimeInSeconds = 0;
+                    TrimEndTimeInSeconds = scDuration.Value;
+                    MaxVideoTimeText = SecondsToTimeString(scDuration.Value);
+                    IsTrimmingEnabled = false;
+                    if (EnableTrimmingCheckBox != null) EnableTrimmingCheckBox.IsChecked = false;
+                    if (TrimmingSection != null) TrimmingSection.Visibility = Visibility.Visible;
+                    if (StartTimeTextBox != null) StartTimeTextBox.Text = "00:00:00";
+                    if (EndTimeTextBox != null) EndTimeTextBox.Text = MaxVideoTimeText;
+                    if (VideoDurationLabel != null) VideoDurationLabel.Text = MaxVideoTimeText;
+                }
+                else
+                {
+                    if (TrimmingSection != null) TrimmingSection.Visibility = Visibility.Collapsed;
+                }
+
+                ApplyPreviewDiscoveredTitle(finalTitle, "SoundCloud track resolved. Ready to download.");
+                return;
             }
             else if (_downloadService.IsSpotifyLink(url))
             {
@@ -1394,17 +1450,31 @@ namespace UniversalDownloader
                     FileNameTextBlock.Text = _currentItemTitle;
                 }
                 // ── Single video download mode ──
-                else if (_downloadService.IsYouTubeLink(url) || _downloadService.IsInstagramLink(url) || _downloadService.IsSocialVideoLink(url))
+                else if (_downloadService.IsYouTubeLink(url) || _downloadService.IsInstagramLink(url) || _downloadService.IsSocialVideoLink(url) || _downloadService.IsSoundCloudLink(url))
                 {
                     var selectedQuality = YouTubeQualityComboBox.SelectedItem as YouTubeQualityItem;
+
+                    if (_downloadService.IsYouTubeLink(url) && selectedQuality?.Label?.StartsWith("Audio Track via SoundCloud", StringComparison.OrdinalIgnoreCase) == true)
+                    {
+                        string searchTitle = DownloadService.CleanTitleForSoundCloudSearch(_currentItemTitle);
+                        if (!string.IsNullOrWhiteSpace(searchTitle))
+                        {
+                            string query = $"scsearch1:{searchTitle}";
+                            StatusTextBlock.Text = $"Searching SoundCloud for '{searchTitle}'...";
+                            string targetAudioFormat = selectedQuality.AudioFormat ?? "mp3";
+                            await _downloadService.DownloadWithYtDlpAsync(query, "bestaudio/best", Downloader.App.AppTempDirectory, SelectedDirectory, true, targetAudioFormat, IsTrimmingEnabled, TrimStartTimeInSeconds, TrimEndTimeInSeconds, _cancellationTokenSource.Token, _currentItemTitle);
+                            return;
+                        }
+                    }
+
                     if (selectedQuality != null)
                     {
                         // Each quality item carries its own AudioFormat ("best" = original, "mp3" = convert)
-                        await _downloadService.DownloadWithYtDlpAsync(url, selectedQuality.FormatCode, Downloader.App.AppTempDirectory, SelectedDirectory, selectedQuality.IsAudioOnly, selectedQuality.AudioFormat, IsTrimmingEnabled, TrimStartTimeInSeconds, TrimEndTimeInSeconds, _cancellationTokenSource.Token);
+                        await _downloadService.DownloadWithYtDlpAsync(url, selectedQuality.FormatCode, Downloader.App.AppTempDirectory, SelectedDirectory, selectedQuality.IsAudioOnly, selectedQuality.AudioFormat, IsTrimmingEnabled, TrimStartTimeInSeconds, TrimEndTimeInSeconds, _cancellationTokenSource.Token, _currentItemTitle);
                     }
                     else
                     {
-                        await _downloadService.DownloadWithYtDlpAsync(url, "bestaudio/best", Downloader.App.AppTempDirectory, SelectedDirectory, true, "mp3", false, 0, 0, _cancellationTokenSource.Token);
+                        await _downloadService.DownloadWithYtDlpAsync(url, "bestaudio/best", Downloader.App.AppTempDirectory, SelectedDirectory, true, "mp3", false, 0, 0, _cancellationTokenSource.Token, _currentItemTitle);
                     }
                 }
                 else if (_downloadService.IsSpotifyLink(url))

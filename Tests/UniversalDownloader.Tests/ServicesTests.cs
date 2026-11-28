@@ -1128,6 +1128,77 @@ namespace UniversalDownloader.Tests
             Assert.NotNull(title);
             Assert.Contains("Russian Version", title, StringComparison.OrdinalIgnoreCase);
         }
+
+        [Fact]
+        public async Task SoundCloud_Forss_Flickermood_ResolvesMetadata()
+        {
+            var depMgr = new UniversalDownloader.Services.DependencyManager();
+            var downloadService = new UniversalDownloader.Services.DownloadService(depMgr);
+
+            string url = "https://soundcloud.com/forss/flickermood";
+            var (title, duration) = await downloadService.GetSoundCloudMetadataAsync(url);
+            Assert.NotNull(title);
+            Assert.Equal("Forss - Flickermood", title);
+            Assert.NotNull(duration);
+            Assert.True(duration.Value > 200 && duration.Value < 220);
+        }
+
+        [Fact]
+        public async Task SoundCloud_Justycy_ResolvesMetadata()
+        {
+            var depMgr = new UniversalDownloader.Services.DependencyManager();
+            var downloadService = new UniversalDownloader.Services.DownloadService(depMgr);
+
+            string url = "https://soundcloud.com/justycy/im-so-fucked-up-please-help-me";
+            string? title = await downloadService.GetSoundCloudTitleAsync(url);
+            Assert.NotNull(title);
+            Assert.Contains("ycy", title, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Russian Version", title, StringComparison.OrdinalIgnoreCase);
+        }
+
+        [Fact]
+        public async Task YouTube_AgeRestricted_hmz8Qa4HDSw_SoundCloudFallbackDownload()
+        {
+            var depMgr = new UniversalDownloader.Services.DependencyManager();
+            var downloadService = new UniversalDownloader.Services.DownloadService(depMgr);
+
+            string tempDir = Path.Combine(Path.GetTempPath(), "ud_test_temp_" + Guid.NewGuid().ToString("N"));
+            string destDir = Path.Combine(Path.GetTempPath(), "ud_test_dest_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            Directory.CreateDirectory(destDir);
+
+            try
+            {
+                string url = "https://youtu.be/hmz8Qa4HDSw";
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+                bool success = await downloadService.DownloadWithYtDlpAsync(
+                    url, "bestaudio/best", tempDir, destDir,
+                    extractAudio: true, audioFormat: "mp3",
+                    useTrimming: false, trimStartSeconds: 0, trimEndSeconds: 0,
+                    cancellationToken: cts.Token);
+
+                Assert.True(success);
+                var files = Directory.GetFiles(destDir);
+                Assert.NotEmpty(files);
+                Assert.Contains(files, f => f.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase));
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+                try { Directory.Delete(destDir, true); } catch { }
+            }
+        }
+
+        [Theory]
+        [InlineData("I'm so fucked up please help me (Russian Version - Sped Up)", "I'm so fucked up please help me (Russian Version - Sped Up)")]
+        [InlineData("Alan Walker - Faded [Official Music Video]", "Alan Walker - Faded")]
+        [InlineData("Artist - Track (Lyrics Video) | Channel", "Artist - Track")]
+        [InlineData("Test Song [MV] [4K]", "Test Song")]
+        public void CleanTitleForSoundCloudSearch_StripsNoiseCorrectly(string input, string expected)
+        {
+            string result = UniversalDownloader.Services.DownloadService.CleanTitleForSoundCloudSearch(input);
+            Assert.Equal(expected, result);
+        }
     }
 }
 

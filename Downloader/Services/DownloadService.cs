@@ -165,6 +165,15 @@ namespace UniversalDownloader.Services
                 }
                 clean = Regex.Replace(clean, @"/reels/", "/reel/", RegexOptions.IgnoreCase);
             }
+            if (IsSoundCloudLink(clean))
+            {
+                clean = Regex.Replace(clean, @"https?://m\.soundcloud\.com", "https://soundcloud.com", RegexOptions.IgnoreCase);
+                int qIdx = clean.IndexOf('?');
+                if (qIdx > 0)
+                {
+                    clean = clean.Substring(0, qIdx);
+                }
+            }
             return clean;
         }
 
@@ -208,6 +217,20 @@ namespace UniversalDownloader.Services
                     if (meta != null && !string.IsNullOrWhiteSpace(meta.Title))
                     {
                         return $"{meta.Artist} - {meta.Title}".Trim();
+                    }
+                }
+                catch { }
+            }
+
+            // 3. SoundCloud metadata resolution
+            if (IsSoundCloudLink(url))
+            {
+                try
+                {
+                    string? scTitle = await GetSoundCloudTitleAsync(url);
+                    if (!string.IsNullOrWhiteSpace(scTitle))
+                    {
+                        return scTitle;
                     }
                 }
                 catch { }
@@ -348,6 +371,215 @@ namespace UniversalDownloader.Services
                 Debug.WriteLine($"[DownloadService] oEmbed title lookup failed: {ex.Message}");
             }
             return null;
+        }
+
+        public async Task<(string? Title, double? DurationSeconds)> GetSoundCloudMetadataAsync(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return (null, null);
+            url = CleanUrl(url);
+
+            string? title = null;
+            double? durationSeconds = null;
+
+            // 1. Fast HTML scraping of desktop page
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                request.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
+                request.Headers.AcceptLanguage.ParseAdd("en-US,en;q=0.9");
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+                using var response = await _httpClient.SendAsync(request, cts.Token);
+                if (response.IsSuccessStatusCode)
+                {
+                    string html = await response.Content.ReadAsStringAsync();
+
+                    // Duration extraction: "duration":213886 (ms)
+                    var durMatch = Regex.Match(html, @"""duration"":\s*(\d{3,10})");
+                    if (durMatch.Success && double.TryParse(durMatch.Groups[1].Value, out double ms) && ms > 0)
+                    {
+                        durationSeconds = ms / 1000.0;
+                    }
+
+                    var match = Regex.Match(html, @"<title[^>]*>(.*?)</title>", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+                    if (match.Success)
+                    {
+                        string rawTitle = System.Net.WebUtility.HtmlDecode(match.Groups[1].Value.Trim());
+                        // Format A: "Stream {Track} by {Artist} | Listen online for free on SoundCloud"
+                        var mStream = Regex.Match(rawTitle, @"^Stream\s+(?<track>.+?)\s+by\s+(?<artist>.+?)\s*\|\s*Listen online", RegexOptions.IgnoreCase);
+                        if (mStream.Success)
+                        {
+                            string artist = mStream.Groups["artist"].Value.Trim();
+                            string track = mStream.Groups["track"].Value.Trim();
+                            if (!string.IsNullOrWhiteSpace(artist) && !string.IsNullOrWhiteSpace(track))
+                            {
+                                title = $"{artist} - {track}";
+                            }
+                        }
+
+                        // Format B: "Stream {Artist} | Listen to {Playlist/Track} playlist online for free on SoundCloud"
+                        if (title == null)
+                        {
+                            var mPlaylist = Regex.Match(rawTitle, @"^Stream\s+(?<artist>.+?)\s*\|\s*Listen to\s+(?<track>.+?)\s+playlist online", RegexOptions.IgnoreCase);
+                            if (mPlaylist.Success)
+                            {
+                                string artist = mPlaylist.Groups["artist"].Value.Trim();
+                                string track = mPlaylist.Groups["track"].Value.Trim();
+                                if (!string.IsNullOrWhiteSpace(artist) && !string.IsNullOrWhiteSpace(track))
+                                {
+                                    title = $"{artist} - {track}";
+                                }
+                            }
+                        }
+
+                        // Format C: Generic "| Listen online..." or "| Free Listening on SoundCloud"
+                        if (title == null)
+                        {
+                            string cleaned = Regex.Replace(rawTitle, @"\s*\|\s*(Listen online|Free Listening).*$", "", RegexOptions.IgnoreCase).Trim();
+                            cleaned = Regex.Replace(cleaned, @"^Stream\s+", "", RegexOptions.IgnoreCase).Trim();
+                            if (!string.IsNullOrWhiteSpace(cleaned))
+                            {
+                                title = cleaned;
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[DownloadService] SoundCloud HTML scrape failed: {ex.Message}");
+            }
+
+            if (!string.IsNullOrWhiteSpace(title))
+            {
+                return (title, durationSeconds);
+            }
+
+            // 2. oEmbed API lookup fallback
+            try
+            {
+                string oembedUrl = $"https://soundcloud.com/oembed?url={Uri.EscapeDataString(url)}&format=json";
+                using var request = new HttpRequestMessage(HttpMethod.Get, oembedUrl);
+                request.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                using var response = await _httpClient.SendAsync(request, cts.Token);
+                if (response.IsSuccessStatusCode)
+                {
+                    string json = await response.Content.ReadAsStringAsync();
+                    var jObj = JObject.Parse(json);
+                    string? trackTitle = jObj["title"]?.ToString();
+                    string? authorName = jObj["author_name"]?.ToString();
+                    if (!string.IsNullOrWhiteSpace(trackTitle))
+                    {
+                        trackTitle = System.Net.WebUtility.HtmlDecode(trackTitle.Trim());
+                        if (!string.IsNullOrWhiteSpace(authorName))
+                        {
+                            authorName = System.Net.WebUtility.HtmlDecode(authorName.Trim());
+                            if (!trackTitle.Contains(authorName, StringComparison.OrdinalIgnoreCase))
+                            {
+                                title = $"{authorName} - {trackTitle}";
+                            }
+                            else
+                            {
+                                title = trackTitle;
+                            }
+                        }
+                        else
+                        {
+                            title = trackTitle;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[DownloadService] SoundCloud oEmbed lookup failed: {ex.Message}");
+            }
+
+            if (!string.IsNullOrWhiteSpace(title))
+            {
+                return (title, durationSeconds);
+            }
+
+            // 3. yt-dlp metadata fallback
+            if (_dependencyManager.IsYtDlpReady)
+            {
+                try
+                {
+                    ProcessStartInfo psi = new ProcessStartInfo
+                    {
+                        FileName = _dependencyManager.YtDlpExecutablePath,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        StandardOutputEncoding = System.Text.Encoding.UTF8
+                    };
+                    psi.ArgumentList.Add("--print");
+                    psi.ArgumentList.Add("%(uploader)s - %(title)s");
+                    psi.ArgumentList.Add("--no-warnings");
+                    psi.ArgumentList.Add("--ignore-config");
+                    psi.ArgumentList.Add("--skip-download");
+                    psi.ArgumentList.Add(url);
+                    psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+
+                    using (Process process = Process.Start(psi)!)
+                    {
+                        string outText = await process.StandardOutput.ReadToEndAsync();
+                        await process.WaitForExitAsync();
+                        if (process.ExitCode == 0 && !string.IsNullOrWhiteSpace(outText))
+                        {
+                            var line = outText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+                            if (!string.IsNullOrWhiteSpace(line) && !line.StartsWith("WARNING") && !line.StartsWith("ERROR"))
+                            {
+                                title = line.Trim();
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            return (title, durationSeconds);
+        }
+
+        public async Task<string?> GetSoundCloudTitleAsync(string url)
+        {
+            var meta = await GetSoundCloudMetadataAsync(url);
+            return meta.Title;
+        }
+
+        public static string CleanTitleForSoundCloudSearch(string title)
+        {
+            if (string.IsNullOrWhiteSpace(title)) return string.Empty;
+
+            string clean = title;
+
+            // Strip video-specific suffixes and tags
+            string[] noisePatterns = new[]
+            {
+                @"\[\s*(official\s*(music\s*)?video|official\s*audio|audio|music\s*video|mv|visualizer|lyrics?\s*(video)?|clip\s*officiel|hd|4k|hq)\s*\]",
+                @"\(\s*(official\s*(music\s*)?video|official\s*audio|audio|music\s*video|mv|visualizer|lyrics?\s*(video)?|clip\s*officiel|hd|4k|hq)\s*\)",
+                @"\b(official\s*(music\s*)?video|official\s*audio|lyrics?\s*video)\b"
+            };
+
+            foreach (var pat in noisePatterns)
+            {
+                clean = Regex.Replace(clean, pat, " ", RegexOptions.IgnoreCase);
+            }
+
+            if (clean.Contains("|"))
+            {
+                var parts = clean.Split('|');
+                if (parts.Length > 0 && !string.IsNullOrWhiteSpace(parts[0]))
+                {
+                    clean = parts[0];
+                }
+            }
+
+            clean = Regex.Replace(clean, @"\s+", " ").Trim();
+            clean = clean.Trim('-', '_', ':', '|', ' ');
+
+            return clean;
         }
 
         public async Task<(string? Title, string? FormatsJson)> GetYouTubeInfoAsync(string url)
@@ -948,7 +1180,7 @@ namespace UniversalDownloader.Services
             {
                 throw;
             }
-            catch
+            catch (Exception ex)
             {
                 if (IsInstagramLink(url))
                 {
@@ -990,9 +1222,79 @@ namespace UniversalDownloader.Services
                     throw new Exception("Instagram requires login for this video. Log in to Instagram in your browser (Chrome/Edge/Firefox) or verify the link.");
                 }
 
-                // For YouTube and other platform links: Attempt browser cookies fallback if unauthenticated client throttled or blocked
-                string[] browserList = new[] { "chrome", "edge", "firefox", "brave", "opera", "vivaldi" };
-                foreach (var browser in browserList)
+                if (IsYouTubeLink(url))
+                {
+                    string errText = ex.Message ?? "";
+                    bool isAgeRestricted = errText.Contains("Sign in to confirm your age", StringComparison.OrdinalIgnoreCase) ||
+                                          errText.Contains("inappropriate for some users", StringComparison.OrdinalIgnoreCase) ||
+                                          errText.Contains("age-restricted", StringComparison.OrdinalIgnoreCase) ||
+                                          errText.Contains("requires authentication", StringComparison.OrdinalIgnoreCase);
+
+                    // If YouTube failed due to age restriction, immediately search and download track from SoundCloud
+                    if (isAgeRestricted)
+                    {
+                        string rawTitle = !string.IsNullOrWhiteSpace(overrideFileName)
+                            ? overrideFileName
+                            : (await GetYouTubeOEmbedTitleAsync(url) ?? "");
+
+                        string searchTitle = CleanTitleForSoundCloudSearch(rawTitle);
+                        if (!string.IsNullOrWhiteSpace(searchTitle))
+                        {
+                            try
+                            {
+                                Debug.WriteLine($"[DownloadService] YouTube age-restricted. Falling back to SoundCloud search: '{searchTitle}'");
+                                string statusMsg = $"YouTube age-restricted. Searching SoundCloud for '{searchTitle}'...";
+                                progressCallback?.Report(new DownloadProgressArgs(0, isIndeterminate: true, statusMessage: statusMsg));
+                                ProgressChanged?.Invoke(this, new DownloadProgressArgs(0, isIndeterminate: true, statusMessage: statusMsg));
+
+                                string scQuery = $"scsearch1:{searchTitle}";
+                                string targetAudioFormat = !string.IsNullOrWhiteSpace(audioFormat) && audioFormat != "best" ? audioFormat : "mp3";
+
+                                return await ExecuteYtDlpDownloadAsync(
+                                    scQuery,
+                                    "bestaudio/best",
+                                    tempDownloadFolder,
+                                    finalDestinationFolder,
+                                    extractAudio: true,
+                                    audioFormat: targetAudioFormat,
+                                    useTrimming: useTrimming,
+                                    trimStartSeconds: trimStartSeconds,
+                                    trimEndSeconds: trimEndSeconds,
+                                    cancellationToken: cancellationToken,
+                                    overrideFileName: !string.IsNullOrWhiteSpace(overrideFileName) ? overrideFileName : rawTitle,
+                                    cookiesFromBrowser: null,
+                                    progressCallback: progressCallback);
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                throw;
+                            }
+                            catch (Exception scEx)
+                            {
+                                Debug.WriteLine($"[DownloadService] SoundCloud search fallback failed: {scEx.Message}");
+                            }
+                        }
+                    }
+
+                    // Otherwise (or if SoundCloud search had no results), attempt browser cookies fallback
+                    string[] browserList = new[] { "chrome", "edge" };
+                    foreach (var browser in browserList)
+                    {
+                        try
+                        {
+                            return await ExecuteYtDlpDownloadAsync(url, formatSelection, tempDownloadFolder, finalDestinationFolder, extractAudio, audioFormat, useTrimming, trimStartSeconds, trimEndSeconds, cancellationToken, overrideFileName, browser, progressCallback);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            throw;
+                        }
+                        catch { /* best effort */ }
+                    }
+                }
+
+                // For other platform links: Attempt browser cookies fallback
+                string[] otherBrowsers = new[] { "chrome", "edge", "firefox", "brave", "opera", "vivaldi" };
+                foreach (var browser in otherBrowsers)
                 {
                     try
                     {
@@ -1220,9 +1522,9 @@ namespace UniversalDownloader.Services
 
             // Apply filename template (defaults to {title} -> %(title)s.%(ext)s)
             string baseFileNameTemplate = ConvertTemplateToYtDlp(CustomFilenameTemplate);
-            if (IsKnownAudioPlatformLink(url) && extractAudio && (string.IsNullOrWhiteSpace(CustomFilenameTemplate) || CustomFilenameTemplate == "{title}"))
+            if ((IsKnownAudioPlatformLink(url) || url.StartsWith("scsearch", StringComparison.OrdinalIgnoreCase)) && extractAudio && (string.IsNullOrWhiteSpace(CustomFilenameTemplate) || CustomFilenameTemplate == "{title}"))
             {
-                baseFileNameTemplate = "%(artist)s - %(title)s.%(ext)s";
+                baseFileNameTemplate = "%(uploader)s - %(title)s.%(ext)s";
             }
 
             ProcessStartInfo psi = new ProcessStartInfo
