@@ -1655,6 +1655,18 @@
                                             <TextBlock x:Name="SettingsFfmpegStatus" Text="Ready (Offline)" Foreground="{StaticResource SuccessBrush}" FontSize="11"/>
                                         </StackPanel>
                                     </Grid>
+
+                                    <Grid Margin="0,12,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                            <TextBlock Text="Browser Cookies (cookies.txt)" Foreground="{StaticResource TextPrimaryBrush}" FontSize="13" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="SettingsCookiesStatusText" Text="Not configured" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11"/>
+                                        </StackPanel>
+                                        <Button Grid.Column="1" Style="{StaticResource SecondaryButton}" Content="Import cookies.txt" Click="ImportCookies_Click" Padding="14,6" FontSize="11" ToolTip="Import exported Netscape cookies.txt to access age-restricted YouTube videos"/>
+                                    </Grid>
                                 </StackPanel>
                             </Border>
 

@@ -289,6 +289,67 @@ namespace UniversalDownloader.Services
             return null;
         }
 
+        public static string? FindAvailableCookiesFile()
+        {
+            try
+            {
+                string settingsDir = DependencyManager.GetSettingsDirectory();
+                string appDataCookie = Path.Combine(settingsDir, "cookies.txt");
+                if (File.Exists(appDataCookie) && new FileInfo(appDataCookie).Length > 0)
+                    return appDataCookie;
+
+                string baseDirCookie = Path.Combine(AppContext.BaseDirectory, "cookies.txt");
+                if (File.Exists(baseDirCookie) && new FileInfo(baseDirCookie).Length > 0)
+                    return baseDirCookie;
+
+                string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (!string.IsNullOrWhiteSpace(userProfile))
+                {
+                    string downloadsCookie = Path.Combine(userProfile, "Downloads", "cookies.txt");
+                    if (File.Exists(downloadsCookie) && new FileInfo(downloadsCookie).Length > 0)
+                        return downloadsCookie;
+
+                    string desktopCookie = Path.Combine(userProfile, "Desktop", "cookies.txt");
+                    if (File.Exists(desktopCookie) && new FileInfo(desktopCookie).Length > 0)
+                        return desktopCookie;
+
+                    string userCookie = Path.Combine(userProfile, "cookies.txt");
+                    if (File.Exists(userCookie) && new FileInfo(userCookie).Length > 0)
+                        return userCookie;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        public async Task<string?> GetYouTubeOEmbedTitleAsync(string url)
+        {
+            try
+            {
+                string clean = CleanUrl(url);
+                string oembedUrl = $"https://www.youtube.com/oembed?url={Uri.EscapeDataString(clean)}&format=json";
+                using var req = new HttpRequestMessage(HttpMethod.Get, oembedUrl);
+                req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+                var resp = await _httpClient.SendAsync(req, cts.Token);
+                if (resp.IsSuccessStatusCode)
+                {
+                    string json = await resp.Content.ReadAsStringAsync();
+                    using var doc = System.Text.Json.JsonDocument.Parse(json);
+                    if (doc.RootElement.TryGetProperty("title", out var titleProp))
+                    {
+                        string? t = titleProp.GetString();
+                        if (!string.IsNullOrWhiteSpace(t)) return t;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[DownloadService] oEmbed title lookup failed: {ex.Message}");
+            }
+            return null;
+        }
+
         public async Task<(string? Title, string? FormatsJson)> GetYouTubeInfoAsync(string url)
         {
             if (!_dependencyManager.IsYtDlpReady)
@@ -314,6 +375,36 @@ namespace UniversalDownloader.Services
                     {
                         return ("Success", fallbackResult.FormatsJson);
                     }
+
+                    // Check if error is due to age restriction or login requirement
+                    string allErrors = (result.ErrorMessage ?? "") + " " + (fallbackResult.ErrorMessage ?? "");
+                    bool isAgeRestricted = allErrors.Contains("Sign in to confirm your age", StringComparison.OrdinalIgnoreCase) ||
+                                          allErrors.Contains("inappropriate for some users", StringComparison.OrdinalIgnoreCase) ||
+                                          allErrors.Contains("age-restricted", StringComparison.OrdinalIgnoreCase) ||
+                                          allErrors.Contains("requires authentication", StringComparison.OrdinalIgnoreCase);
+
+                    // Attempt browser cookies fallback if cookies file was not present
+                    string[] browsers = new[] { "chrome", "edge", "firefox", "brave", "opera", "vivaldi" };
+                    foreach (var browser in browsers)
+                    {
+                        try
+                        {
+                            var bResult = await RunYtDlpJsonAsync(url, browser, useFallbackClients: false);
+                            if (bResult.Success && !string.IsNullOrWhiteSpace(bResult.FormatsJson))
+                            {
+                                return ("Success", bResult.FormatsJson);
+                            }
+                        }
+                        catch { }
+                    }
+
+                    // Try fetching title via oEmbed as fallback so UI can offer fallback qualities
+                    string? oembedTitle = await GetYouTubeOEmbedTitleAsync(url);
+                    if (!string.IsNullOrWhiteSpace(oembedTitle))
+                    {
+                        string prefix = isAgeRestricted ? "AgeRestricted:" : "";
+                        return (prefix + oembedTitle, null);
+                    }
                 }
 
                 if (IsInstagramLink(url))
@@ -330,10 +421,14 @@ namespace UniversalDownloader.Services
                 {
                     try
                     {
-                        var fallbackResult = await RunYtDlpJsonAsync(url, null, useFallbackClients: true);
-                        if (fallbackResult.Success && !string.IsNullOrWhiteSpace(fallbackResult.FormatsJson))
+                        string? oembedTitle = await GetYouTubeOEmbedTitleAsync(url);
+                        if (!string.IsNullOrWhiteSpace(oembedTitle))
                         {
-                            return ("Success", fallbackResult.FormatsJson);
+                            bool isAgeRestricted = ex.Message.Contains("Sign in to confirm your age", StringComparison.OrdinalIgnoreCase) ||
+                                                  ex.Message.Contains("inappropriate for some users", StringComparison.OrdinalIgnoreCase) ||
+                                                  ex.Message.Contains("age-restricted", StringComparison.OrdinalIgnoreCase);
+                            string prefix = isAgeRestricted ? "AgeRestricted:" : "";
+                            return (prefix + oembedTitle, null);
                         }
                     }
                     catch { }
@@ -368,7 +463,13 @@ namespace UniversalDownloader.Services
             psi.ArgumentList.Add("5");
             AppendYouTubeExtractorArgs(psi, useFallbackClients);
 
-            if (!string.IsNullOrWhiteSpace(cookiesFromBrowser))
+            string? cookiesFile = FindAvailableCookiesFile();
+            if (!string.IsNullOrWhiteSpace(cookiesFile))
+            {
+                psi.ArgumentList.Add("--cookies");
+                psi.ArgumentList.Add(cookiesFile);
+            }
+            else if (!string.IsNullOrWhiteSpace(cookiesFromBrowser))
             {
                 psi.ArgumentList.Add("--cookies-from-browser");
                 psi.ArgumentList.Add(cookiesFromBrowser);
@@ -380,9 +481,13 @@ namespace UniversalDownloader.Services
 
             using (Process process = Process.Start(psi)!)
             {
-                string jsonOutput = await process.StandardOutput.ReadToEndAsync();
-                string errorOutput = await process.StandardError.ReadToEndAsync();
+                var stdoutTask = process.StandardOutput.ReadToEndAsync();
+                var stderrTask = process.StandardError.ReadToEndAsync();
+                await Task.WhenAll(stdoutTask, stderrTask);
                 await process.WaitForExitAsync();
+
+                string jsonOutput = await stdoutTask;
+                string errorOutput = await stderrTask;
 
                 if (process.ExitCode == 0 && !string.IsNullOrWhiteSpace(jsonOutput))
                 {
@@ -449,14 +554,25 @@ namespace UniversalDownloader.Services
             psi.ArgumentList.Add("--no-warnings");
             psi.ArgumentList.Add("--ignore-config");
             AppendYouTubeExtractorArgs(psi, useFallbackClients);
+
+            string? cookiesFile = FindAvailableCookiesFile();
+            if (!string.IsNullOrWhiteSpace(cookiesFile))
+            {
+                psi.ArgumentList.Add("--cookies");
+                psi.ArgumentList.Add(cookiesFile);
+            }
+
             psi.ArgumentList.Add(url);
             psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
 
             using (Process process = Process.Start(psi)!)
             {
-                string jsonOutput = await process.StandardOutput.ReadToEndAsync();
+                var stdoutTask = process.StandardOutput.ReadToEndAsync();
+                var stderrTask = process.StandardError.ReadToEndAsync();
+                await Task.WhenAll(stdoutTask, stderrTask);
                 await process.WaitForExitAsync();
 
+                string jsonOutput = await stdoutTask;
                 if (process.ExitCode != 0 || string.IsNullOrWhiteSpace(jsonOutput))
                 {
                     return null;
@@ -1168,7 +1284,13 @@ namespace UniversalDownloader.Services
                 psi.ArgumentList.Add("4");
             }
 
-            if (!string.IsNullOrWhiteSpace(cookiesFromBrowser))
+            string? cookiesFile = FindAvailableCookiesFile();
+            if (!string.IsNullOrWhiteSpace(cookiesFile))
+            {
+                psi.ArgumentList.Add("--cookies");
+                psi.ArgumentList.Add(cookiesFile);
+            }
+            else if (!string.IsNullOrWhiteSpace(cookiesFromBrowser))
             {
                 psi.ArgumentList.Add("--cookies-from-browser");
                 psi.ArgumentList.Add(cookiesFromBrowser);
@@ -1330,6 +1452,13 @@ namespace UniversalDownloader.Services
                         }
 
                         string errorMsg = stderrOutput.ToString();
+                        if (errorMsg.Contains("Sign in to confirm your age", StringComparison.OrdinalIgnoreCase) ||
+                            errorMsg.Contains("inappropriate for some users", StringComparison.OrdinalIgnoreCase) ||
+                            errorMsg.Contains("age-restricted", StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new Exception("This YouTube video is age-restricted and requires signing in. Export cookies.txt from your browser (e.g. using browser extension 'Get cookies.txt LOCALLY') and place it into your Downloads or Universal Downloader folder.");
+                        }
+
                         var errorLines = errorMsg.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
                                                .Where(line => line.ToLower().Contains("error") || line.ToLower().Contains("failed"))
                                                .Take(3)

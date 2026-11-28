@@ -1102,6 +1102,32 @@ namespace UniversalDownloader.Tests
             Assert.StartsWith("https://", streamUrl);
             Assert.EndsWith(".m3u8", streamUrl);
         }
+
+        [Fact]
+        public async Task YouTube_VGsJ19RYekY_FetchAndDownload()
+        {
+            var depMgr = new UniversalDownloader.Services.DependencyManager();
+            var downloadService = new UniversalDownloader.Services.DownloadService(depMgr);
+            await depMgr.WaitForInitializationAsync();
+
+            string url = "https://youtu.be/VGsJ19RYekY";
+            var (title, formatsJson) = await downloadService.GetYouTubeInfoAsync(url);
+            Assert.NotNull(formatsJson);
+            Assert.NotEmpty(formatsJson);
+        }
+
+        [Fact]
+        public async Task YouTube_AgeRestricted_hmz8Qa4HDSw_ResolvesTitleGracefully()
+        {
+            var depMgr = new UniversalDownloader.Services.DependencyManager();
+            var downloadService = new UniversalDownloader.Services.DownloadService(depMgr);
+            await depMgr.WaitForInitializationAsync();
+
+            string url = "https://youtu.be/hmz8Qa4HDSw";
+            var (title, formatsJson) = await downloadService.GetYouTubeInfoAsync(url);
+            Assert.NotNull(title);
+            Assert.Contains("Russian Version", title, StringComparison.OrdinalIgnoreCase);
+        }
     }
 }
 

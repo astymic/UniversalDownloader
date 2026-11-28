@@ -938,10 +938,57 @@ namespace UniversalDownloader
                             return;
                         }
                     }
+                    else if (_downloadService.IsYouTubeLink(url) && !string.IsNullOrWhiteSpace(info.Title))
+                    {
+                        bool isAgeRestricted = info.Title.StartsWith("AgeRestricted:", StringComparison.OrdinalIgnoreCase);
+                        string displayTitle = isAgeRestricted ? info.Title.Substring("AgeRestricted:".Length) : info.Title;
+
+                        var fallbackQualities = new List<YouTubeQualityItem>
+                        {
+                            new YouTubeQualityItem { Label = "Best Available Quality", FormatCode = "bestvideo+bestaudio/best", IsAudioOnly = false, AudioFormat = "best", SortPriority = 9999 },
+                            new YouTubeQualityItem { Label = "Best Audio Only", FormatCode = "bestaudio/best", IsAudioOnly = true, AudioFormat = "best", SortPriority = 49 },
+                            new YouTubeQualityItem { Label = "Download as MP3", FormatCode = "bestaudio/best", IsAudioOnly = true, AudioFormat = "mp3", SortPriority = 48 },
+                            new YouTubeQualityItem { Label = "Download as FLAC", FormatCode = "bestaudio/best", IsAudioOnly = true, AudioFormat = "flac", SortPriority = 47 }
+                        };
+                        YouTubeQualityComboBox.ItemsSource = fallbackQualities;
+                        QualitySection.Visibility = Visibility.Visible;
+                        YouTubeQualityComboBox.SelectedIndex = 0;
+
+                        string statusMsg = isAgeRestricted 
+                            ? "Age-restricted video. Provide cookies.txt in Downloads/UniversalDownloader if download fails." 
+                            : "Ready to download. Click Start Download.";
+                        ApplyPreviewDiscoveredTitle(displayTitle, statusMsg);
+                        return;
+                    }
                 }
                 catch (Exception ex)
                 {
                     Debug.WriteLine($"Format info fetch error: {ex.Message}");
+                    if (_downloadService.IsYouTubeLink(url))
+                    {
+                        string? oembedTitle = await _downloadService.GetYouTubeOEmbedTitleAsync(url);
+                        if (!string.IsNullOrWhiteSpace(oembedTitle))
+                        {
+                            var fallbackQualities = new List<YouTubeQualityItem>
+                            {
+                                new YouTubeQualityItem { Label = "Best Available Quality", FormatCode = "bestvideo+bestaudio/best", IsAudioOnly = false, AudioFormat = "best", SortPriority = 9999 },
+                                new YouTubeQualityItem { Label = "Best Audio Only", FormatCode = "bestaudio/best", IsAudioOnly = true, AudioFormat = "best", SortPriority = 49 },
+                                new YouTubeQualityItem { Label = "Download as MP3", FormatCode = "bestaudio/best", IsAudioOnly = true, AudioFormat = "mp3", SortPriority = 48 },
+                                new YouTubeQualityItem { Label = "Download as FLAC", FormatCode = "bestaudio/best", IsAudioOnly = true, AudioFormat = "flac", SortPriority = 47 }
+                            };
+                            YouTubeQualityComboBox.ItemsSource = fallbackQualities;
+                            QualitySection.Visibility = Visibility.Visible;
+                            YouTubeQualityComboBox.SelectedIndex = 0;
+
+                            bool isAge = ex.Message.Contains("Sign in to confirm your age", StringComparison.OrdinalIgnoreCase) ||
+                                         ex.Message.Contains("age-restricted", StringComparison.OrdinalIgnoreCase);
+                            string statusMsg = isAge 
+                                ? "Age-restricted video. Provide cookies.txt in Downloads/UniversalDownloader if download fails." 
+                                : "Ready to download. Click Start Download.";
+                            ApplyPreviewDiscoveredTitle(oembedTitle, statusMsg);
+                            return;
+                        }
+                    }
                 }
 
                 // Fallback for Instagram / Social video links when format pre-fetching is restricted by Instagram

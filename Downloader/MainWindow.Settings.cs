@@ -212,6 +212,25 @@ namespace UniversalDownloader
                     }
                 }
             }
+
+            UpdateCookiesStatusUI();
+        }
+
+        private void UpdateCookiesStatusUI()
+        {
+            if (SettingsCookiesStatusText != null)
+            {
+                string? cPath = DownloadService.FindAvailableCookiesFile();
+                if (!string.IsNullOrWhiteSpace(cPath) && File.Exists(cPath))
+                {
+                    var fi = new FileInfo(cPath);
+                    SettingsCookiesStatusText.Text = $"Active ({fi.Length / 1024 + 1} KB) - {Path.GetFileName(cPath)}";
+                }
+                else
+                {
+                    SettingsCookiesStatusText.Text = "No cookies.txt found (needed for age-restricted videos)";
+                }
+            }
         }
 
         private void LiveStreamHotkeyComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -384,6 +403,30 @@ namespace UniversalDownloader
             catch (Exception ex)
             {
                 Debug.WriteLine($"Failed to open tools folder: {ex.Message}");
+            }
+        }
+
+        private void ImportCookies_Click(object sender, RoutedEventArgs e)
+        {
+            var dialog = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "Select exported cookies.txt file",
+                Filter = "Text Files (*.txt)|*.txt|All Files (*.*)|*.*",
+                DefaultExt = ".txt"
+            };
+
+            if (dialog.ShowDialog() == true)
+            {
+                try
+                {
+                    string target = Path.Combine(DependencyManager.GetSettingsDirectory(), "cookies.txt");
+                    File.Copy(dialog.FileName, target, true);
+                    UpdateCookiesStatusUI();
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"Failed to import cookies: {ex.Message}");
+                }
             }
         }
     }
