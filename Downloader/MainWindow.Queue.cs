@@ -268,6 +268,9 @@ namespace UniversalDownloader
                 IsAudioOnly = isAudioOnly,
                 AudioFormat = audioFormat,
                 FormatCode = formatCode,
+                IsTrimmingEnabled = IsTrimmingEnabled,
+                TrimStartSeconds = TrimStartTimeInSeconds,
+                TrimEndSeconds = TrimEndTimeInSeconds,
                 Status = QueueItemStatus.Queued,
                 StatusText = isSpotify ? "Queued (Spotify Audio)" : "Queued"
             };

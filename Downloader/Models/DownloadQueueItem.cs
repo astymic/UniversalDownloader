@@ -28,6 +28,27 @@ namespace UniversalDownloader.Models
         private string? _errorMessage;
         private string _destinationFolder = string.Empty;
         private string? _downloadedFilePath;
+        private bool _isTrimmingEnabled;
+        private double _trimStartSeconds;
+        private double _trimEndSeconds;
+
+        public bool IsTrimmingEnabled
+        {
+            get => _isTrimmingEnabled;
+            set { _isTrimmingEnabled = value; OnPropertyChanged(); }
+        }
+
+        public double TrimStartSeconds
+        {
+            get => _trimStartSeconds;
+            set { _trimStartSeconds = value; OnPropertyChanged(); }
+        }
+
+        public double TrimEndSeconds
+        {
+            get => _trimEndSeconds;
+            set { _trimEndSeconds = value; OnPropertyChanged(); }
+        }
 
         public string Id
         {

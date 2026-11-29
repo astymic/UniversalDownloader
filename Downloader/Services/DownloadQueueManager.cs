@@ -434,7 +434,9 @@ namespace UniversalDownloader.Services
                                 nextItem.DestinationFolder,
                                 nextItem.IsAudioOnly,
                                 nextItem.AudioFormat,
-                                false, 0, 0,
+                                nextItem.IsTrimmingEnabled,
+                                nextItem.TrimStartSeconds,
+                                nextItem.TrimEndSeconds,
                                 cts.Token,
                                 overrideTitle,
                                 itemProgress);
