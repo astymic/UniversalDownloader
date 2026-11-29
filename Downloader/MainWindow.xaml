@@ -1528,7 +1528,10 @@
                                     <CheckBox x:Name="DownloadSubtitlesCheckBox" Style="{StaticResource ModernCheckBox}" Content="Auto-download subtitles when available" Margin="0,0,0,12" Checked="SettingCheckbox_Changed" Unchecked="SettingCheckbox_Changed"/>
                                     
                                     <!-- Multi-Connection Acceleration CheckBox -->
-                                    <CheckBox x:Name="MultiConnectionAccelerationCheckBox" Style="{StaticResource ModernCheckBox}" Content="Enable multi-connection download acceleration (aria2c)" Margin="0,0,0,12" Checked="SettingCheckbox_Changed" Unchecked="SettingCheckbox_Changed"/>
+                                    <CheckBox x:Name="MultiConnectionAccelerationCheckBox" Style="{StaticResource ModernCheckBox}" Content="Enable multi-connection segmented acceleration (Direct sparse I/O &amp; work-stealing)" Margin="0,0,0,12" Checked="SettingCheckbox_Changed" Unchecked="SettingCheckbox_Changed"/>
+
+                                    <!-- SponsorBlock Integration CheckBox -->
+                                    <CheckBox x:Name="SponsorBlockCheckBox" Style="{StaticResource ModernCheckBox}" Content="Enable SponsorBlock (Auto-skip sponsors, intros, and promos)" Margin="0,0,0,12" Checked="SettingCheckbox_Changed" Unchecked="SettingCheckbox_Changed"/>
 
                                     <!-- Download Synced Lyrics (.lrc) CheckBox -->
                                     <CheckBox x:Name="DownloadLyricsCheckBox" Style="{StaticResource ModernCheckBox}" Content="Auto-download synchronized lyrics (.lrc companion file) for audio tracks" Margin="0,0,0,12" Checked="SettingCheckbox_Changed" Unchecked="SettingCheckbox_Changed"/>

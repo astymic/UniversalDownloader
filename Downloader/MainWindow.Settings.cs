@@ -18,6 +18,9 @@ namespace UniversalDownloader
         private const string SettingsKeyDownloadSubtitles = "DownloadSubtitles";
         private const string SettingsKeyMinimizeToTray = "MinimizeToTray";
         private const string SettingsKeyMultiConnectionAcceleration = "MultiConnectionAcceleration";
+        private const string SettingsKeyMaxConnections = "MaxConnections";
+        private const string SettingsKeyEnableSponsorBlock = "EnableSponsorBlock";
+        private const string SettingsKeySponsorBlockRemove = "SponsorBlockRemove";
         private const string SettingsKeyDownloadLyrics = "DownloadLyrics";
         private const string SettingsKeyFilenameTemplate = "FilenameTemplate";
         private const string SettingsKeyLiveStreamHotkey = "LiveStreamHotkey";
@@ -27,6 +30,9 @@ namespace UniversalDownloader
         public bool EmbedMetadataEnabled { get; set; } = true;
         public bool DownloadSubtitlesEnabled { get; set; } = false;
         public bool MultiConnectionAccelerationEnabled { get; set; } = true;
+        public int MaxConnections { get; set; } = 8;
+        public bool EnableSponsorBlock { get; set; } = false;
+        public bool SponsorBlockRemove { get; set; } = true;
         public bool DownloadLyricsEnabled { get; set; } = false;
         public bool AutoCheckUpdatesEnabled { get; set; } = true;
         public string FilenameTemplate { get; set; } = "{title}";
@@ -92,6 +98,23 @@ namespace UniversalDownloader
                         if (_downloadService != null) _downloadService.EnableMultiConnectionAcceleration = MultiConnectionAccelerationEnabled;
                     }
 
+                    if (settings.TryGetValue(SettingsKeyMaxConnections, out JToken? maxConnToken) && maxConnToken != null)
+                    {
+                        MaxConnections = maxConnToken.ToObject<int>();
+                        if (MaxConnections < 1) MaxConnections = 1;
+                        if (MaxConnections > 32) MaxConnections = 32;
+                    }
+
+                    if (settings.TryGetValue(SettingsKeyEnableSponsorBlock, out JToken? sbToken) && sbToken != null)
+                    {
+                        EnableSponsorBlock = sbToken.ToObject<bool>();
+                    }
+
+                    if (settings.TryGetValue(SettingsKeySponsorBlockRemove, out JToken? sbrToken) && sbrToken != null)
+                    {
+                        SponsorBlockRemove = sbrToken.ToObject<bool>();
+                    }
+
                     if (settings.TryGetValue(SettingsKeyDownloadLyrics, out JToken? lyricsToken) && lyricsToken != null)
                     {
                         DownloadLyricsEnabled = lyricsToken.ToObject<bool>();
@@ -123,6 +146,9 @@ namespace UniversalDownloader
                     if (_downloadService != null)
                     {
                         _downloadService.CustomFilenameTemplate = FilenameTemplate;
+                        _downloadService.MaxConcurrentConnections = MaxConnections;
+                        _downloadService.EnableSponsorBlock = EnableSponsorBlock;
+                        _downloadService.SponsorBlockRemove = SponsorBlockRemove;
                     }
                 }
                 catch (Exception ex)
@@ -197,6 +223,7 @@ namespace UniversalDownloader
             if (DownloadSubtitlesCheckBox != null) DownloadSubtitlesCheckBox.IsChecked = DownloadSubtitlesEnabled;
             if (MinimizeToTrayCheckBox != null) MinimizeToTrayCheckBox.IsChecked = MinimizeToTrayEnabled;
             if (MultiConnectionAccelerationCheckBox != null) MultiConnectionAccelerationCheckBox.IsChecked = MultiConnectionAccelerationEnabled;
+            if (SponsorBlockCheckBox != null) SponsorBlockCheckBox.IsChecked = EnableSponsorBlock;
             if (DownloadLyricsCheckBox != null) DownloadLyricsCheckBox.IsChecked = DownloadLyricsEnabled;
             if (AutoCheckUpdatesCheckBox != null) AutoCheckUpdatesCheckBox.IsChecked = AutoCheckUpdatesEnabled;
             if (FilenameTemplateTextBox != null) FilenameTemplateTextBox.Text = FilenameTemplate;
@@ -286,6 +313,13 @@ namespace UniversalDownloader
                 MultiConnectionAccelerationEnabled = MultiConnectionAccelerationCheckBox.IsChecked == true;
                 SaveSetting(SettingsKeyMultiConnectionAcceleration, MultiConnectionAccelerationEnabled.ToString().ToLower());
                 if (_downloadService != null) _downloadService.EnableMultiConnectionAcceleration = MultiConnectionAccelerationEnabled;
+            }
+
+            if (SponsorBlockCheckBox != null)
+            {
+                EnableSponsorBlock = SponsorBlockCheckBox.IsChecked == true;
+                SaveSetting(SettingsKeyEnableSponsorBlock, EnableSponsorBlock.ToString().ToLower());
+                if (_downloadService != null) _downloadService.EnableSponsorBlock = EnableSponsorBlock;
             }
 
             if (DownloadLyricsCheckBox != null)

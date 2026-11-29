@@ -12,13 +12,62 @@ namespace Downloader
     public partial class App : System.Windows.Application
     {
         public static string AppTempDirectory { get; private set; }
+        private CancellationTokenSource? _ipcServerCts;
 
         protected override void OnStartup(StartupEventArgs e)
         {
+            // Check for Browser Native Messaging Host invocation
+            bool isNativeHost = false;
+            foreach (var arg in e.Args)
+            {
+                if (arg.Equals("--native-host", StringComparison.OrdinalIgnoreCase) ||
+                    arg.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase) ||
+                    arg.StartsWith("edge-extension://", StringComparison.OrdinalIgnoreCase) ||
+                    arg.StartsWith("moz-extension://", StringComparison.OrdinalIgnoreCase))
+                {
+                    isNativeHost = true;
+                    break;
+                }
+                if (arg.Equals("--register-native-host", StringComparison.OrdinalIgnoreCase))
+                {
+                    UniversalDownloader.Services.NativeMessagingHostService.RegisterNativeHostManifest(Environment.ProcessPath ?? AppContext.BaseDirectory);
+                    Environment.Exit(0);
+                    return;
+                }
+            }
+
+            if (isNativeHost)
+            {
+                // Run headless stdio native messaging host bridge and exit
+                UniversalDownloader.Services.NativeMessagingHostService.RunHostStdinBridgeAsync().GetAwaiter().GetResult();
+                Environment.Exit(0);
+                return;
+            }
+
             base.OnStartup(e);
 
             // Clean up any RUNASADMIN shims placed by Windows Program Compatibility Assistant
             CleanupAppCompatFlags();
+
+            // Register native host manifest so browser extensions can connect
+            try
+            {
+                UniversalDownloader.Services.NativeMessagingHostService.RegisterNativeHostManifest(Environment.ProcessPath ?? AppContext.BaseDirectory);
+            }
+            catch { }
+
+            // Start background IPC server for browser extension downloads
+            _ipcServerCts = new CancellationTokenSource();
+            UniversalDownloader.Services.NativeMessagingHostService.StartIpcServer(req =>
+            {
+                Dispatcher.Invoke(() =>
+                {
+                    if (MainWindow is UniversalDownloader.MainWindow mainWin)
+                    {
+                        mainWin.HandleExternalDownloadRequest(req);
+                    }
+                });
+            }, _ipcServerCts.Token);
 
             // Generate a compact unique temp folder path for this session (prevents MAX_PATH issues with deep paths)
             string tempPath = Path.GetTempPath();
@@ -41,6 +90,11 @@ namespace Downloader
 
         protected override void OnExit(ExitEventArgs e)
         {
+            try
+            {
+                _ipcServerCts?.Cancel();
+            }
+            catch { }
             try
             {
                 if (Directory.Exists(AppTempDirectory) && AppTempDirectory != Path.GetTempPath())

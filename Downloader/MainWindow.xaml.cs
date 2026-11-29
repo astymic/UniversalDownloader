@@ -284,6 +284,12 @@ namespace UniversalDownloader
 
         private void MainWindow_Loaded(object sender, RoutedEventArgs e)
         {
+            try
+            {
+                Wpf.Ui.Appearance.SystemThemeWatcher.Watch(this);
+            }
+            catch { }
+
             ApplyElevatedDragDropFix();
             Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(ApplyElevatedDragDropFix));
 
@@ -2245,6 +2251,23 @@ namespace UniversalDownloader
                     Debug.WriteLine($"Failed to copy player title to clipboard: {ex.Message}");
                 }
             }
+        }
+
+        public void HandleExternalDownloadRequest(NativeDownloadRequest req)
+        {
+            Dispatcher.Invoke(() =>
+            {
+                if (!string.IsNullOrWhiteSpace(req.Url))
+                {
+                    UrlTextBox.Text = req.Url;
+                    if (WindowState == WindowState.Minimized)
+                    {
+                        WindowState = WindowState.Normal;
+                    }
+                    Activate();
+                    Focus();
+                }
+            });
         }
     }
 

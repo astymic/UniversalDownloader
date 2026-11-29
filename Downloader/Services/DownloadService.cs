@@ -51,6 +51,10 @@ namespace UniversalDownloader.Services
 
         public string? ProgressPrefix { get; set; }
         public bool EnableMultiConnectionAcceleration { get; set; } = true;
+        public int MaxConcurrentConnections { get; set; } = 8;
+        public bool EnableSponsorBlock { get; set; } = false;
+        public string SponsorBlockCategories { get; set; } = "sponsor,intro,outro,selfpromo";
+        public bool SponsorBlockRemove { get; set; } = true;
         public string CustomFilenameTemplate { get; set; } = "{title}";
 
         public string ConvertTemplateToYtDlp(string template)
@@ -823,61 +827,119 @@ namespace UniversalDownloader.Services
 
             try
             {
-                using (var request = new HttpRequestMessage(HttpMethod.Get, url))
+                if (!string.IsNullOrWhiteSpace(overrideFileName))
                 {
-                    request.Headers.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
-                    if (customHeaders != null)
+                    tempFileName = overrideFileName;
+                }
+                else
+                {
+                    try
                     {
-                        foreach (var kvp in customHeaders)
+                        using var headReq = new HttpRequestMessage(HttpMethod.Head, url);
+                        headReq.Headers.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
+                        if (customHeaders != null)
                         {
-                            request.Headers.TryAddWithoutValidation(kvp.Key, kvp.Value);
+                            foreach (var kvp in customHeaders)
+                                headReq.Headers.TryAddWithoutValidation(kvp.Key, kvp.Value);
+                        }
+                        using var headResp = await _httpClient.SendAsync(headReq, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                        tempFileName = GetFileNameFromHeaders(headResp, url);
+                    }
+                    catch
+                    {
+                        try
+                        {
+                            var uri = new Uri(url);
+                            tempFileName = Path.GetFileName(uri.LocalPath);
+                            if (string.IsNullOrWhiteSpace(tempFileName))
+                                tempFileName = "download.dat";
+                        }
+                        catch
+                        {
+                            tempFileName = "download.dat";
                         }
                     }
+                }
 
-                    using (var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken))
+                tempFilePath = Path.Combine(jobTempFolder, tempFileName);
+                ReportProgress("Initializing download...", tempFileName, 0, true);
+
+                if (EnableMultiConnectionAcceleration)
+                {
+                    var engine = new SegmentedDownloadEngine(_httpClient);
+                    var progress = new Progress<EngineProgressReport>(report =>
                     {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        response.EnsureSuccessStatusCode();
-
-                        tempFileName = !string.IsNullOrWhiteSpace(overrideFileName) ? overrideFileName : GetFileNameFromHeaders(response, url);
-                        tempFilePath = Path.Combine(jobTempFolder, tempFileName);
-                        
-                        ReportProgress("Downloading...", tempFileName, 0, true);
-
-                        long? totalBytes = response.Content.Headers.ContentLength;
-                        int lastPercentage = -1;
-
-                        using (var fileStream = new FileStream(tempFilePath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true))
-                        using (var stream = await response.Content.ReadAsStreamAsync(cancellationToken))
+                        if (report.TotalBytes.HasValue && report.TotalBytes.Value > 0)
                         {
-                            byte[] buffer = new byte[81920]; int bytesRead; long totalBytesRead = 0;
+                            ReportProgress($"Downloading: {report.Percentage:F1}% of {Utilities.FormatBytesOutput(report.TotalBytes.Value)} ({report.FormattedSpeed})", tempFileName, report.Percentage, false);
+                        }
+                        else
+                        {
+                            ReportProgress($"Downloading ({Utilities.FormatBytesOutput(report.TotalBytesRead)}) {report.FormattedSpeed}...", tempFileName, 0, true);
+                        }
+                    });
 
-                            while ((bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length, cancellationToken)) > 0)
+                    await engine.DownloadFileAsync(url, tempFilePath, MaxConcurrentConnections, cancellationToken, progress, customHeaders);
+                }
+                else
+                {
+                    using (var request = new HttpRequestMessage(HttpMethod.Get, url))
+                    {
+                        request.Headers.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
+                        if (customHeaders != null)
+                        {
+                            foreach (var kvp in customHeaders)
                             {
-                                cancellationToken.ThrowIfCancellationRequested();
-                                await fileStream.WriteAsync(buffer, 0, bytesRead, cancellationToken);
-                                totalBytesRead += bytesRead;
-                                
-                                if (totalBytes.HasValue && totalBytes.Value > 0)
-                                {
-                                    double percentage = (double)totalBytesRead / totalBytes.Value * 100;
-                                    if ((int)percentage != lastPercentage)
-                                    {
-                                        ReportProgress($"Downloading: {percentage:F1}% of {Utilities.FormatBytesOutput(totalBytes.Value)}", tempFileName, percentage, false);
-                                        lastPercentage = (int)percentage;
-                                    }
-                                }
-                                else
-                                {
-                                    ReportProgress($"Downloading ({Utilities.FormatBytesOutput(totalBytesRead)})...", tempFileName, 0, true);
-                                }
+                                request.Headers.TryAddWithoutValidation(kvp.Key, kvp.Value);
                             }
                         }
 
-                        CopyToFinalDestinationAndClean(jobTempFolder, finalDestinationFolder, url);
-                        ReportProgress($"Download complete — saved as '{tempFileName}'", tempFileName, 100, false);
+                        using (var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken))
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            response.EnsureSuccessStatusCode();
+
+                            if (string.IsNullOrWhiteSpace(overrideFileName))
+                            {
+                                tempFileName = GetFileNameFromHeaders(response, url);
+                                tempFilePath = Path.Combine(jobTempFolder, tempFileName);
+                            }
+
+                            long? totalBytes = response.Content.Headers.ContentLength;
+                            int lastPercentage = -1;
+
+                            using (var fileStream = new FileStream(tempFilePath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true))
+                            using (var stream = await response.Content.ReadAsStreamAsync(cancellationToken))
+                            {
+                                byte[] buffer = new byte[81920]; int bytesRead; long totalBytesRead = 0;
+
+                                while ((bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length, cancellationToken)) > 0)
+                                {
+                                    cancellationToken.ThrowIfCancellationRequested();
+                                    await fileStream.WriteAsync(buffer, 0, bytesRead, cancellationToken);
+                                    totalBytesRead += bytesRead;
+
+                                    if (totalBytes.HasValue && totalBytes.Value > 0)
+                                    {
+                                        double percentage = (double)totalBytesRead / totalBytes.Value * 100;
+                                        if ((int)percentage != lastPercentage)
+                                        {
+                                            ReportProgress($"Downloading: {percentage:F1}% of {Utilities.FormatBytesOutput(totalBytes.Value)}", tempFileName, percentage, false);
+                                            lastPercentage = (int)percentage;
+                                        }
+                                    }
+                                    else
+                                    {
+                                        ReportProgress($"Downloading ({Utilities.FormatBytesOutput(totalBytesRead)})...", tempFileName, 0, true);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
+
+                CopyToFinalDestinationAndClean(jobTempFolder, finalDestinationFolder, url);
+                ReportProgress($"Download complete — saved as '{tempFileName}'", tempFileName, 100, false);
             }
             catch (OperationCanceledException)
             {
@@ -1583,7 +1645,21 @@ namespace UniversalDownloader.Services
             if (EnableMultiConnectionAcceleration)
             {
                 psi.ArgumentList.Add("--concurrent-fragments");
-                psi.ArgumentList.Add("4");
+                psi.ArgumentList.Add(MaxConcurrentConnections.ToString());
+            }
+
+            if (EnableSponsorBlock)
+            {
+                if (SponsorBlockRemove)
+                {
+                    psi.ArgumentList.Add("--sponsorblock-remove");
+                    psi.ArgumentList.Add(SponsorBlockCategories);
+                }
+                else
+                {
+                    psi.ArgumentList.Add("--sponsorblock-mark");
+                    psi.ArgumentList.Add(SponsorBlockCategories);
+                }
             }
 
             string? cookiesFile = FindAvailableCookiesFile();
