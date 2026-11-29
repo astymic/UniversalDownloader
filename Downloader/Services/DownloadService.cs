@@ -997,6 +997,7 @@ namespace UniversalDownloader.Services
             try
             {
                 string directUrl = $"https://drive.google.com/uc?export=download&confirm=t&id={fileId}";
+                string? confirmUrl = null;
                 var response = await client.GetAsync(directUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
                 response.EnsureSuccessStatusCode();
 
@@ -1024,57 +1025,98 @@ namespace UniversalDownloader.Services
                         queryParams.Add($"{Uri.EscapeDataString(k)}={Uri.EscapeDataString(v)}");
                     }
 
-                    string confirmUrl = queryParams.Count > 0 ? $"{actionUrl}?{string.Join("&", queryParams)}" : actionUrl;
+                    confirmUrl = queryParams.Count > 0 ? $"{actionUrl}?{string.Join("&", queryParams)}" : actionUrl;
 
                     response = await client.GetAsync(confirmUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
                     response.EnsureSuccessStatusCode();
                 }
 
-                long? totalBytes = response.Content.Headers.ContentLength;
-                int lastPercentage = -1;
+                string finalDownloadUrl = confirmUrl ?? directUrl;
 
-                using (var fileStream = new FileStream(tempFilePath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true))
-                using (var stream = await response.Content.ReadAsStreamAsync(cancellationToken))
+                if (EnableMultiConnectionAcceleration)
                 {
-                    byte[] buffer = new byte[81920];
-                    int bytesRead;
-                    long totalBytesRead = 0;
-
-                    while ((bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length, cancellationToken)) > 0)
+                    response.Dispose();
+                    var cookieHeaders = new Dictionary<string, string>();
+                    try
                     {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        await fileStream.WriteAsync(buffer, 0, bytesRead, cancellationToken);
-                        totalBytesRead += bytesRead;
-
-                        if (totalBytes.HasValue && totalBytes.Value > 0)
+                        string cookieHeaderStr = cookieContainer.GetCookieHeader(new Uri(finalDownloadUrl));
+                        if (!string.IsNullOrEmpty(cookieHeaderStr))
                         {
-                            double percentage = (double)totalBytesRead / totalBytes.Value * 100;
-                            if ((int)percentage != lastPercentage)
-                            {
-                                string msg = $"{percentage:F1}% of {Utilities.FormatBytesOutput(totalBytes.Value)}";
-                                var args = new DownloadProgressArgs(percentage, false, msg, fileName);
-                                progress?.Report(args);
-                                ProgressChanged?.Invoke(this, args);
-                                lastPercentage = (int)percentage;
-                            }
+                            cookieHeaders["Cookie"] = cookieHeaderStr;
+                        }
+                    }
+                    catch { }
+
+                    var engine = new SegmentedDownloadEngine(client);
+                    var engineProg = new Progress<EngineProgressReport>(report =>
+                    {
+                        if (report.TotalBytes.HasValue && report.TotalBytes.Value > 0)
+                        {
+                            string msg = $"{report.Percentage:F1}% of {Utilities.FormatBytesOutput(report.TotalBytes.Value)} ({report.FormattedSpeed})";
+                            var args = new DownloadProgressArgs(report.Percentage, false, msg, fileName);
+                            progress?.Report(args);
+                            ProgressChanged?.Invoke(this, args);
                         }
                         else
                         {
-                            string msg = $"{Utilities.FormatBytesOutput(totalBytesRead)} downloaded";
+                            string msg = $"{Utilities.FormatBytesOutput(report.TotalBytesRead)} ({report.FormattedSpeed})";
                             var args = new DownloadProgressArgs(0, true, msg, fileName);
                             progress?.Report(args);
                             ProgressChanged?.Invoke(this, args);
                         }
-                    }
+                    });
+
+                    await engine.DownloadFileAsync(finalDownloadUrl, destinationFilePath, MaxConcurrentConnections, cancellationToken, engineProg, cookieHeaders);
                 }
-
-                response.Dispose();
-
-                if (File.Exists(destinationFilePath))
+                else
                 {
-                    File.Delete(destinationFilePath);
+                    long? totalBytes = response.Content.Headers.ContentLength;
+                    int lastPercentage = -1;
+
+                    using (var fileStream = new FileStream(tempFilePath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true))
+                    using (var stream = await response.Content.ReadAsStreamAsync(cancellationToken))
+                    {
+                        byte[] buffer = new byte[81920];
+                        int bytesRead;
+                        long totalBytesRead = 0;
+
+                        while ((bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length, cancellationToken)) > 0)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            await fileStream.WriteAsync(buffer, 0, bytesRead, cancellationToken);
+                            totalBytesRead += bytesRead;
+
+                            if (totalBytes.HasValue && totalBytes.Value > 0)
+                            {
+                                double percentage = (double)totalBytesRead / totalBytes.Value * 100;
+                                if ((int)percentage != lastPercentage)
+                                {
+                                    string msg = $"{percentage:F1}% of {Utilities.FormatBytesOutput(totalBytes.Value)}";
+                                    var args = new DownloadProgressArgs(percentage, false, msg, fileName);
+                                    progress?.Report(args);
+                                    ProgressChanged?.Invoke(this, args);
+                                    lastPercentage = (int)percentage;
+                                }
+                            }
+                            else
+                            {
+                                string msg = $"{Utilities.FormatBytesOutput(totalBytesRead)} downloaded";
+                                var args = new DownloadProgressArgs(0, true, msg, fileName);
+                                progress?.Report(args);
+                                ProgressChanged?.Invoke(this, args);
+                            }
+                        }
+                    }
+
+                    response.Dispose();
+
+                    if (File.Exists(destinationFilePath))
+                    {
+                        File.Delete(destinationFilePath);
+                    }
+                    File.Move(tempFilePath, destinationFilePath);
                 }
-                File.Move(tempFilePath, destinationFilePath);
+
                 FileDownloaded?.Invoke(destinationFilePath, directUrl);
 
                 var doneArgs = new DownloadProgressArgs(100, false, "Download complete", fileName);
