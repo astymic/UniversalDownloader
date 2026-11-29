@@ -116,5 +116,64 @@ namespace UniversalDownloader.Tests
             var stream = asm.GetManifestResourceStream("Wpf.Ui.g.resources");
             Assert.NotNull(stream);
         }
+
+        [Fact]
+        public async Task BandwidthLimiter_AdjustsSpeedLimit()
+        {
+            var limiter = BandwidthLimiter.Instance;
+            limiter.MaxBytesPerSecond = 5 * 1024 * 1024; // 5 MB/s
+            Assert.Equal(5 * 1024 * 1024, limiter.MaxBytesPerSecond);
+
+            await limiter.ConsumeAsync(1024, CancellationToken.None);
+
+            limiter.MaxBytesPerSecond = 0; // Unlimited
+            Assert.Equal(0, limiter.MaxBytesPerSecond);
+        }
+
+        [Fact]
+        public void DownloadCheckpoint_SavesAndLoads()
+        {
+            string tempMeta = Path.Combine(Path.GetTempPath(), $"cp_test_{Guid.NewGuid():N}.udpart.meta");
+            try
+            {
+                var cp = new DownloadCheckpoint
+                {
+                    Url = "https://example.com/largefile.iso",
+                    TotalLength = 500_000_000,
+                    Segments = new System.Collections.Generic.List<SegmentCheckpoint>
+                    {
+                        new SegmentCheckpoint { WorkerId = 0, StartOffset = 0, CurrentOffset = 50_000, EndOffset = 100_000, IsCompleted = false },
+                        new SegmentCheckpoint { WorkerId = 1, StartOffset = 100_001, CurrentOffset = 200_000, EndOffset = 200_000, IsCompleted = true }
+                    }
+                };
+
+                cp.Save(tempMeta);
+                Assert.True(File.Exists(tempMeta));
+
+                var loaded = DownloadCheckpoint.Load(tempMeta);
+                Assert.NotNull(loaded);
+                Assert.Equal(cp.Url, loaded.Url);
+                Assert.Equal(cp.TotalLength, loaded.TotalLength);
+                Assert.Equal(2, loaded.Segments.Count);
+                Assert.True(loaded.Segments[1].IsCompleted);
+            }
+            finally
+            {
+                DownloadCheckpoint.Delete(tempMeta);
+                Assert.False(File.Exists(tempMeta));
+            }
+        }
+
+        [Fact]
+        public void TorrentService_ParsesMagnetUri()
+        {
+            string magnet = "magnet:?xt=urn:btih:4638707e4d8a11e7b233a0058b7381283c847e30&dn=Ubuntu+22.04+LTS&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce";
+            Assert.True(TorrentService.IsTorrentOrMagnet(magnet));
+
+            var meta = TorrentService.ParseMagnetUri(magnet);
+            Assert.Equal("4638707e4d8a11e7b233a0058b7381283c847e30", meta.InfoHashHex);
+            Assert.Equal("Ubuntu 22.04 LTS", meta.Name);
+            Assert.Contains("udp://tracker.opentrackr.org:1337/announce", meta.Trackers);
+        }
     }
 }

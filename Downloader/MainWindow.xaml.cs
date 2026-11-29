@@ -279,6 +279,30 @@ namespace UniversalDownloader
                         DownloadProgressBar.Value = e.Percentage;
                     }
                 }
+
+                if (SegmentVisualizerCard != null)
+                {
+                    if (e.Segments != null && e.Segments.Count > 0 && e.Percentage < 100)
+                    {
+                        SegmentVisualizerCard.Visibility = Visibility.Visible;
+                        if (SegmentsItemsControl != null)
+                        {
+                            SegmentsItemsControl.ItemsSource = e.Segments;
+                        }
+                        if (LiveSpeedTextBlock != null && !string.IsNullOrWhiteSpace(e.FormattedSpeed))
+                        {
+                            LiveSpeedTextBlock.Text = e.FormattedSpeed;
+                        }
+                        if (ActiveWorkersCountText != null)
+                        {
+                            ActiveWorkersCountText.Text = $" ({e.Segments.Count} Chunks)";
+                        }
+                    }
+                    else if (e.Percentage >= 100)
+                    {
+                        SegmentVisualizerCard.Visibility = Visibility.Collapsed;
+                    }
+                }
             });
         }
 
@@ -1575,6 +1599,10 @@ namespace UniversalDownloader
                 _cancellationTokenSource = null;
 
                 DownloadProgressBar.IsIndeterminate = false;
+                if (SegmentVisualizerCard != null)
+                {
+                    SegmentVisualizerCard.Visibility = Visibility.Collapsed;
+                }
 
                 if (UrlTextBox != null && !string.IsNullOrWhiteSpace(UrlTextBox.Text) && UrlTextBox.Text != "Paste URL here...")
                 {

@@ -68,12 +68,8 @@ namespace UniversalDownloader.Services
             if (effectiveConnections < 1) effectiveConnections = 1;
 
             string partFilePath = destinationPath + ".udpart";
-
-            // If an old partial file exists, delete it for a clean start
-            if (File.Exists(partFilePath))
-            {
-                try { File.Delete(partFilePath); } catch { }
-            }
+            string metaFilePath = DownloadCheckpoint.GetMetaPath(destinationPath);
+            DownloadCheckpoint? existingCheckpoint = DownloadCheckpoint.Load(metaFilePath);
 
             string? dir = Path.GetDirectoryName(partFilePath);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
@@ -128,6 +124,19 @@ namespace UniversalDownloader.Services
                 totalLength = probeResponse.Content.Headers.ContentLength.Value;
             }
 
+            bool canResume = existingCheckpoint != null &&
+                             File.Exists(partFilePath) &&
+                             totalLength.HasValue &&
+                             existingCheckpoint.TotalLength == totalLength.Value &&
+                             supportsRanges;
+
+            if (!canResume && File.Exists(partFilePath))
+            {
+                try { File.Delete(partFilePath); } catch { }
+                DownloadCheckpoint.Delete(metaFilePath);
+                existingCheckpoint = null;
+            }
+
             // If range is not supported or length unknown or small file (< 2 MiB), download via single stream
             if (!supportsRanges || !totalLength.HasValue || totalLength.Value <= MinStealThreshold || effectiveConnections <= 1)
             {
@@ -135,8 +144,11 @@ namespace UniversalDownloader.Services
             }
             else
             {
-                await DownloadMultiSegmentAsync(url, probeResponse, partFilePath, totalLength.Value, effectiveConnections, customHeaders, ct, progress);
+                await DownloadMultiSegmentAsync(url, probeResponse, partFilePath, metaFilePath, totalLength.Value, effectiveConnections, customHeaders, existingCheckpoint, ct, progress);
             }
+
+            // Delete checkpoint upon completion
+            DownloadCheckpoint.Delete(metaFilePath);
 
             // Atomically move .udpart to final destination
             if (File.Exists(destinationPath))
@@ -174,6 +186,7 @@ namespace UniversalDownloader.Services
                 while ((bytesRead = await netStream.ReadAsync(buffer, 0, buffer.Length, ct)) > 0)
                 {
                     ct.ThrowIfCancellationRequested();
+                    await BandwidthLimiter.Instance.ConsumeAsync(bytesRead, ct);
                     await fileStream.WriteAsync(buffer, 0, bytesRead, ct);
                     totalRead += bytesRead;
 
@@ -210,9 +223,11 @@ namespace UniversalDownloader.Services
             string url,
             HttpResponseMessage initialProbeResponse,
             string partFilePath,
+            string metaFilePath,
             long totalLength,
             int connectionCount,
             Dictionary<string, string>? customHeaders,
+            DownloadCheckpoint? existingCheckpoint,
             CancellationToken ct,
             IProgress<EngineProgressReport>? progress)
         {
@@ -224,29 +239,50 @@ namespace UniversalDownloader.Services
 
             var segments = new List<SegmentInfo>();
             var segmentLock = new object();
-            long segmentChunkSize = totalLength / connectionCount;
+            long globalTotalBytesRead = 0;
 
-            for (int i = 0; i < connectionCount; i++)
+            if (existingCheckpoint != null && existingCheckpoint.Segments.Count > 0)
             {
-                long start = i * segmentChunkSize;
-                long end = (i == connectionCount - 1) ? (totalLength - 1) : ((i + 1) * segmentChunkSize - 1);
-
-                segments.Add(new SegmentInfo
+                foreach (var s in existingCheckpoint.Segments)
                 {
-                    WorkerId = i,
-                    StartOffset = start,
-                    CurrentOffset = start,
-                    EndOffset = end,
-                    IsCompleted = false,
-                    Status = "Queued"
-                });
+                    bool isDone = s.IsCompleted || s.CurrentOffset > s.EndOffset;
+                    segments.Add(new SegmentInfo
+                    {
+                        WorkerId = s.WorkerId,
+                        StartOffset = s.StartOffset,
+                        CurrentOffset = s.CurrentOffset,
+                        EndOffset = s.EndOffset,
+                        IsCompleted = isDone,
+                        Status = isDone ? "Completed" : "Resumed"
+                    });
+                    globalTotalBytesRead += Math.Max(0, s.CurrentOffset - s.StartOffset);
+                }
+            }
+            else
+            {
+                long segmentChunkSize = totalLength / connectionCount;
+                for (int i = 0; i < connectionCount; i++)
+                {
+                    long start = i * segmentChunkSize;
+                    long end = (i == connectionCount - 1) ? (totalLength - 1) : ((i + 1) * segmentChunkSize - 1);
+
+                    segments.Add(new SegmentInfo
+                    {
+                        WorkerId = i,
+                        StartOffset = start,
+                        CurrentOffset = start,
+                        EndOffset = end,
+                        IsCompleted = false,
+                        Status = "Queued"
+                    });
+                }
             }
 
             var activeWorkers = new List<Task>();
-            long globalTotalBytesRead = 0;
             var stopwatch = Stopwatch.StartNew();
             long lastReportBytes = 0;
             long lastReportTime = 0;
+            long lastCheckpointTime = 0;
             double globalSpeed = 0;
 
             void ReportCurrentState()
@@ -278,6 +314,25 @@ namespace UniversalDownloader.Services
                         }).ToList();
                     }
 
+                    if (currentElapsed - lastCheckpointTime >= 1500)
+                    {
+                        lastCheckpointTime = currentElapsed;
+                        var cp = new DownloadCheckpoint
+                        {
+                            Url = url,
+                            TotalLength = totalLength,
+                            Segments = snapshot.Select(s => new SegmentCheckpoint
+                            {
+                                WorkerId = s.WorkerId,
+                                StartOffset = s.StartOffset,
+                                CurrentOffset = s.CurrentOffset,
+                                EndOffset = s.EndOffset,
+                                IsCompleted = s.IsCompleted
+                            }).ToList()
+                        };
+                        cp.Save(metaFilePath);
+                    }
+
                     progress.Report(new EngineProgressReport
                     {
                         TotalBytesRead = globalTotalBytesRead,
@@ -291,42 +346,51 @@ namespace UniversalDownloader.Services
                 }
             }
 
-            // Worker #0 takes the already-opened initial probe stream
+            // Worker #0 takes initial probe if starting fresh, or resumes
             activeWorkers.Add(Task.Run(async () =>
             {
                 var seg = segments[0];
-                seg.Status = "Streaming Probe";
-                using (initialProbeResponse)
-                using (var netStream = await initialProbeResponse.Content.ReadAsStreamAsync(ct))
+                if (!seg.IsCompleted && seg.CurrentOffset == seg.StartOffset)
                 {
-                    byte[] buf = new byte[BufferSize];
-                    var workerSw = Stopwatch.StartNew();
-                    long workerBytesRead = 0;
-
-                    while (seg.CurrentOffset <= seg.EndOffset)
+                    seg.Status = "Streaming Probe";
+                    using (initialProbeResponse)
+                    using (var netStream = await initialProbeResponse.Content.ReadAsStreamAsync(ct))
                     {
-                        ct.ThrowIfCancellationRequested();
-                        int maxToRead = (int)Math.Min(buf.Length, seg.EndOffset - seg.CurrentOffset + 1);
-                        if (maxToRead <= 0) break;
+                        byte[] buf = new byte[BufferSize];
+                        var workerSw = Stopwatch.StartNew();
+                        long workerBytesRead = 0;
 
-                        int r = await netStream.ReadAsync(buf.AsMemory(0, maxToRead), ct);
-                        if (r <= 0) break;
-
-                        await RandomAccess.WriteAsync(fileHandle, buf.AsMemory(0, r), seg.CurrentOffset, ct);
-                        seg.CurrentOffset += r;
-                        workerBytesRead += r;
-                        Interlocked.Add(ref globalTotalBytesRead, r);
-
-                        double ms = workerSw.ElapsedMilliseconds;
-                        if (ms > 200)
+                        while (seg.CurrentOffset <= seg.EndOffset)
                         {
-                            seg.SpeedBytesPerSec = workerBytesRead * 1000.0 / ms;
-                            workerSw.Restart();
-                            workerBytesRead = 0;
-                        }
+                            ct.ThrowIfCancellationRequested();
+                            int maxToRead = (int)Math.Min(buf.Length, seg.EndOffset - seg.CurrentOffset + 1);
+                            if (maxToRead <= 0) break;
 
-                        ReportCurrentState();
+                            int r = await netStream.ReadAsync(buf.AsMemory(0, maxToRead), ct);
+                            if (r <= 0) break;
+
+                            await BandwidthLimiter.Instance.ConsumeAsync(r, ct);
+                            await RandomAccess.WriteAsync(fileHandle, buf.AsMemory(0, r), seg.CurrentOffset, ct);
+                            seg.CurrentOffset += r;
+                            workerBytesRead += r;
+                            Interlocked.Add(ref globalTotalBytesRead, r);
+
+                            double ms = workerSw.ElapsedMilliseconds;
+                            if (ms > 200)
+                            {
+                                seg.SpeedBytesPerSec = workerBytesRead * 1000.0 / ms;
+                                workerSw.Restart();
+                                workerBytesRead = 0;
+                            }
+
+                            ReportCurrentState();
+                        }
                     }
+                }
+                else if (!seg.IsCompleted)
+                {
+                    // Resuming worker 0
+                    await DownloadSegmentHttpRangeAsync(0, seg, url, fileHandle, customHeaders, host, connectionCount, r => Interlocked.Add(ref globalTotalBytesRead, r), ReportCurrentState, ct);
                 }
 
                 lock (segmentLock)
@@ -430,6 +494,7 @@ namespace UniversalDownloader.Services
                 int read = await netStream.ReadAsync(buf.AsMemory(0, maxToRead), ct);
                 if (read <= 0) break;
 
+                await BandwidthLimiter.Instance.ConsumeAsync(read, ct);
                 await RandomAccess.WriteAsync(fileHandle, buf.AsMemory(0, read), seg.CurrentOffset, ct);
                 seg.CurrentOffset += read;
                 recentBytes += read;

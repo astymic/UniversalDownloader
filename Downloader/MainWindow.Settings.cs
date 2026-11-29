@@ -19,6 +19,7 @@ namespace UniversalDownloader
         private const string SettingsKeyMinimizeToTray = "MinimizeToTray";
         private const string SettingsKeyMultiConnectionAcceleration = "MultiConnectionAcceleration";
         private const string SettingsKeyMaxConnections = "MaxConnections";
+        private const string SettingsKeyBandwidthLimit = "BandwidthLimit";
         private const string SettingsKeyEnableSponsorBlock = "EnableSponsorBlock";
         private const string SettingsKeySponsorBlockRemove = "SponsorBlockRemove";
         private const string SettingsKeyDownloadLyrics = "DownloadLyrics";
@@ -31,6 +32,7 @@ namespace UniversalDownloader
         public bool DownloadSubtitlesEnabled { get; set; } = false;
         public bool MultiConnectionAccelerationEnabled { get; set; } = true;
         public int MaxConnections { get; set; } = 8;
+        public long BandwidthLimitBytesPerSecond { get; set; } = 0; // 0 = Unlimited
         public bool EnableSponsorBlock { get; set; } = false;
         public bool SponsorBlockRemove { get; set; } = true;
         public bool DownloadLyricsEnabled { get; set; } = false;
@@ -103,6 +105,12 @@ namespace UniversalDownloader
                         MaxConnections = maxConnToken.ToObject<int>();
                         if (MaxConnections < 1) MaxConnections = 1;
                         if (MaxConnections > 32) MaxConnections = 32;
+                    }
+
+                    if (settings.TryGetValue(SettingsKeyBandwidthLimit, out JToken? bwToken) && bwToken != null)
+                    {
+                        BandwidthLimitBytesPerSecond = bwToken.ToObject<long>();
+                        BandwidthLimiter.Instance.MaxBytesPerSecond = BandwidthLimitBytesPerSecond;
                     }
 
                     if (settings.TryGetValue(SettingsKeyEnableSponsorBlock, out JToken? sbToken) && sbToken != null)

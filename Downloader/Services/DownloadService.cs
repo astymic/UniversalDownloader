@@ -19,6 +19,8 @@ namespace UniversalDownloader.Services
         public string? Filename { get; set; }
         public double Percentage { get; set; }
         public bool IsIndeterminate { get; set; }
+        public IReadOnlyList<SegmentInfo>? Segments { get; set; }
+        public string? FormattedSpeed { get; set; }
 
         public DownloadProgressArgs() { }
 
@@ -869,14 +871,16 @@ namespace UniversalDownloader.Services
                     var engine = new SegmentedDownloadEngine(_httpClient);
                     var progress = new Progress<EngineProgressReport>(report =>
                     {
-                        if (report.TotalBytes.HasValue && report.TotalBytes.Value > 0)
+                        string msg = (report.TotalBytes.HasValue && report.TotalBytes.Value > 0)
+                            ? $"Downloading: {report.Percentage:F1}% of {Utilities.FormatBytesOutput(report.TotalBytes.Value)} ({report.FormattedSpeed})"
+                            : $"Downloading ({Utilities.FormatBytesOutput(report.TotalBytesRead)}) {report.FormattedSpeed}...";
+
+                        var args = new DownloadProgressArgs(report.Percentage, false, msg, tempFileName)
                         {
-                            ReportProgress($"Downloading: {report.Percentage:F1}% of {Utilities.FormatBytesOutput(report.TotalBytes.Value)} ({report.FormattedSpeed})", tempFileName, report.Percentage, false);
-                        }
-                        else
-                        {
-                            ReportProgress($"Downloading ({Utilities.FormatBytesOutput(report.TotalBytesRead)}) {report.FormattedSpeed}...", tempFileName, 0, true);
-                        }
+                            Segments = report.Segments,
+                            FormattedSpeed = report.FormattedSpeed
+                        };
+                        ProgressChanged?.Invoke(this, args);
                     });
 
                     await engine.DownloadFileAsync(url, tempFilePath, MaxConcurrentConnections, cancellationToken, progress, customHeaders);
@@ -1050,20 +1054,17 @@ namespace UniversalDownloader.Services
                     var engine = new SegmentedDownloadEngine(client);
                     var engineProg = new Progress<EngineProgressReport>(report =>
                     {
-                        if (report.TotalBytes.HasValue && report.TotalBytes.Value > 0)
+                        string msg = (report.TotalBytes.HasValue && report.TotalBytes.Value > 0)
+                            ? $"{report.Percentage:F1}% of {Utilities.FormatBytesOutput(report.TotalBytes.Value)} ({report.FormattedSpeed})"
+                            : $"{Utilities.FormatBytesOutput(report.TotalBytesRead)} ({report.FormattedSpeed})";
+
+                        var args = new DownloadProgressArgs(report.Percentage, false, msg, fileName)
                         {
-                            string msg = $"{report.Percentage:F1}% of {Utilities.FormatBytesOutput(report.TotalBytes.Value)} ({report.FormattedSpeed})";
-                            var args = new DownloadProgressArgs(report.Percentage, false, msg, fileName);
-                            progress?.Report(args);
-                            ProgressChanged?.Invoke(this, args);
-                        }
-                        else
-                        {
-                            string msg = $"{Utilities.FormatBytesOutput(report.TotalBytesRead)} ({report.FormattedSpeed})";
-                            var args = new DownloadProgressArgs(0, true, msg, fileName);
-                            progress?.Report(args);
-                            ProgressChanged?.Invoke(this, args);
-                        }
+                            Segments = report.Segments,
+                            FormattedSpeed = report.FormattedSpeed
+                        };
+                        progress?.Report(args);
+                        ProgressChanged?.Invoke(this, args);
                     });
 
                     await engine.DownloadFileAsync(finalDownloadUrl, destinationFilePath, MaxConcurrentConnections, cancellationToken, engineProg, cookieHeaders);
