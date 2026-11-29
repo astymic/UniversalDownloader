@@ -1277,6 +1277,31 @@ namespace UniversalDownloader.Services
                 }
             }
 
+            // Attempt Prism-style Accelerated Segmented Media Download if enabled and not trimming
+            if (EnableMultiConnectionAcceleration && !useTrimming && !url.StartsWith("ytsearch", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    var acceleratedService = new AcceleratedMediaDownloadService(_dependencyManager, _httpClient);
+                    bool acceleratedSuccess = await acceleratedService.TryDownloadAcceleratedAsync(
+                        url, formatSelection, tempDownloadFolder, finalDestinationFolder,
+                        extractAudio, audioFormat, cancellationToken, overrideFileName, progressCallback);
+
+                    if (acceleratedSuccess)
+                    {
+                        return true;
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"Accelerated media download failed, falling back to standard yt-dlp: {ex.Message}");
+                }
+            }
+
             try
             {
                 return await ExecuteYtDlpDownloadAsync(url, formatSelection, tempDownloadFolder, finalDestinationFolder, extractAudio, audioFormat, useTrimming, trimStartSeconds, trimEndSeconds, cancellationToken, overrideFileName, null, progressCallback);

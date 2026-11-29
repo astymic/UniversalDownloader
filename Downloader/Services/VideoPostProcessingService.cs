@@ -139,5 +139,218 @@ namespace UniversalDownloader.Services
             await proc.WaitForExitAsync(ct);
             return proc.ExitCode == 0 && File.Exists(outputFilePath);
         }
+
+        /// <summary>
+        /// Losslessly muxes separate video and audio streams (or audio-only with optional transcode)
+        /// using ffmpeg (-c copy) in seconds without quality loss, matching Prism's ffmpeg.rs post-processing.
+        /// </summary>
+        public async Task<bool> MuxVideoAndAudioAsync(
+            string? videoFilePath,
+            string audioFilePath,
+            string outputFilePath,
+            string? subtitleFilePath = null,
+            string? subtitleLang = null,
+            IReadOnlyList<VideoChapter>? chapters = null,
+            string? title = null,
+            string? artist = null,
+            string? audioTranscodeFormat = null,
+            CancellationToken ct = default)
+        {
+            string ffmpegPath = _dependencyManager.FfmpegExecutablePath;
+            if (!File.Exists(ffmpegPath)) return false;
+
+            string? outDir = Path.GetDirectoryName(outputFilePath);
+            if (!string.IsNullOrEmpty(outDir) && !Directory.Exists(outDir))
+            {
+                Directory.CreateDirectory(outDir);
+            }
+
+            string? metaTempFile = null;
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = ffmpegPath,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardError = true,
+                    RedirectStandardOutput = true
+                };
+
+                psi.ArgumentList.Add("-hide_banner");
+                psi.ArgumentList.Add("-loglevel");
+                psi.ArgumentList.Add("error");
+                psi.ArgumentList.Add("-nostdin");
+                psi.ArgumentList.Add("-y");
+
+                int inputIndex = 0;
+                int videoInputIdx = -1;
+                int audioInputIdx = -1;
+                int subInputIdx = -1;
+                int metaInputIdx = -1;
+
+                if (!string.IsNullOrEmpty(videoFilePath) && File.Exists(videoFilePath))
+                {
+                    psi.ArgumentList.Add("-i");
+                    psi.ArgumentList.Add(videoFilePath);
+                    videoInputIdx = inputIndex++;
+                }
+
+                if (!string.IsNullOrEmpty(audioFilePath) && File.Exists(audioFilePath))
+                {
+                    psi.ArgumentList.Add("-i");
+                    psi.ArgumentList.Add(audioFilePath);
+                    audioInputIdx = inputIndex++;
+                }
+
+                if (!string.IsNullOrEmpty(subtitleFilePath) && File.Exists(subtitleFilePath))
+                {
+                    psi.ArgumentList.Add("-i");
+                    psi.ArgumentList.Add(subtitleFilePath);
+                    subInputIdx = inputIndex++;
+                }
+
+                // If chapters or metadata are provided, write an ffmetadata file
+                if ((chapters != null && chapters.Count > 0) || !string.IsNullOrWhiteSpace(title) || !string.IsNullOrWhiteSpace(artist))
+                {
+                    metaTempFile = Path.Combine(Path.GetTempPath(), $"ffmeta_{Guid.NewGuid():N}.txt");
+                    var metaLines = new List<string> { ";FFMETADATA1" };
+                    if (!string.IsNullOrWhiteSpace(title)) metaLines.Add($"title={title.Replace("\n", " ").Replace("\r", "")}");
+                    if (!string.IsNullOrWhiteSpace(artist)) metaLines.Add($"artist={artist.Replace("\n", " ").Replace("\r", "")}");
+
+                    if (chapters != null)
+                    {
+                        foreach (var ch in chapters)
+                        {
+                            metaLines.Add("[CHAPTER]");
+                            metaLines.Add("TIMEBASE=1/1000");
+                            metaLines.Add($"START={(long)(ch.StartSeconds * 1000)}");
+                            metaLines.Add($"END={(long)(ch.EndSeconds * 1000)}");
+                            metaLines.Add($"title={ch.Title.Replace("\n", " ").Replace("\r", "")}");
+                        }
+                    }
+
+                    await File.WriteAllLinesAsync(metaTempFile, metaLines, ct);
+                    psi.ArgumentList.Add("-i");
+                    psi.ArgumentList.Add(metaTempFile);
+                    metaInputIdx = inputIndex++;
+                }
+
+                // Stream mappings
+                if (videoInputIdx >= 0 && audioInputIdx >= 0)
+                {
+                    psi.ArgumentList.Add("-map");
+                    psi.ArgumentList.Add($"{videoInputIdx}:v:0");
+                    psi.ArgumentList.Add("-map");
+                    psi.ArgumentList.Add($"{audioInputIdx}:a:0?");
+                }
+                else if (videoInputIdx >= 0)
+                {
+                    psi.ArgumentList.Add("-map");
+                    psi.ArgumentList.Add($"{videoInputIdx}:v:0");
+                    psi.ArgumentList.Add("-map");
+                    psi.ArgumentList.Add($"{videoInputIdx}:a:0?");
+                }
+                else if (audioInputIdx >= 0)
+                {
+                    psi.ArgumentList.Add("-map");
+                    psi.ArgumentList.Add($"{audioInputIdx}:a:0?");
+                }
+
+                if (subInputIdx >= 0)
+                {
+                    psi.ArgumentList.Add("-map");
+                    psi.ArgumentList.Add($"{subInputIdx}:s:0");
+                }
+
+                if (metaInputIdx >= 0)
+                {
+                    psi.ArgumentList.Add("-map_metadata");
+                    psi.ArgumentList.Add($"{metaInputIdx}");
+                }
+
+                // Codecs & Containers
+                string ext = Path.GetExtension(outputFilePath).ToLowerInvariant();
+                if (videoInputIdx >= 0)
+                {
+                    // Video stream copy
+                    psi.ArgumentList.Add("-c:v");
+                    psi.ArgumentList.Add("copy");
+
+                    // Audio stream copy
+                    psi.ArgumentList.Add("-c:a");
+                    psi.ArgumentList.Add("copy");
+
+                    if (subInputIdx >= 0)
+                    {
+                        if (ext == ".mp4" || ext == ".m4v")
+                        {
+                            psi.ArgumentList.Add("-c:s");
+                            psi.ArgumentList.Add("mov_text");
+                        }
+                        else
+                        {
+                            psi.ArgumentList.Add("-c:s");
+                            psi.ArgumentList.Add("copy");
+                        }
+                        if (!string.IsNullOrWhiteSpace(subtitleLang))
+                        {
+                            psi.ArgumentList.Add("-metadata:s:s:0");
+                            psi.ArgumentList.Add($"language={subtitleLang}");
+                        }
+                    }
+
+                    if (ext == ".mp4" || ext == ".m4v" || ext == ".mov")
+                    {
+                        psi.ArgumentList.Add("-movflags");
+                        psi.ArgumentList.Add("+faststart");
+                    }
+                }
+                else
+                {
+                    // Audio-only conversion
+                    string requestedFormat = (audioTranscodeFormat ?? ext.TrimStart('.')).ToLowerInvariant();
+                    if (requestedFormat == "mp3")
+                    {
+                        psi.ArgumentList.Add("-c:a");
+                        psi.ArgumentList.Add("libmp3lame");
+                        psi.ArgumentList.Add("-q:a");
+                        psi.ArgumentList.Add("2");
+                    }
+                    else if (requestedFormat == "m4a" || requestedFormat == "aac")
+                    {
+                        psi.ArgumentList.Add("-c:a");
+                        psi.ArgumentList.Add("aac");
+                        psi.ArgumentList.Add("-b:a");
+                        psi.ArgumentList.Add("256k");
+                    }
+                    else if (requestedFormat == "flac")
+                    {
+                        psi.ArgumentList.Add("-c:a");
+                        psi.ArgumentList.Add("flac");
+                    }
+                    else
+                    {
+                        psi.ArgumentList.Add("-c:a");
+                        psi.ArgumentList.Add("copy");
+                    }
+                }
+
+                psi.ArgumentList.Add(outputFilePath);
+
+                using var proc = Process.Start(psi);
+                if (proc == null) return false;
+
+                await proc.WaitForExitAsync(ct);
+                return proc.ExitCode == 0 && File.Exists(outputFilePath);
+            }
+            finally
+            {
+                if (metaTempFile != null && File.Exists(metaTempFile))
+                {
+                    try { File.Delete(metaTempFile); } catch { }
+                }
+            }
+        }
     }
 }

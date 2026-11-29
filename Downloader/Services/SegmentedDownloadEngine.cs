@@ -60,7 +60,8 @@ namespace UniversalDownloader.Services
             int maxConnections,
             CancellationToken ct,
             IProgress<EngineProgressReport>? progress = null,
-            Dictionary<string, string>? customHeaders = null)
+            Dictionary<string, string>? customHeaders = null,
+            long? maxChunkSize = null)
         {
             Uri uri = new(url);
             string host = uri.Host;
@@ -144,7 +145,7 @@ namespace UniversalDownloader.Services
             }
             else
             {
-                await DownloadMultiSegmentAsync(url, probeResponse, partFilePath, metaFilePath, totalLength.Value, effectiveConnections, customHeaders, existingCheckpoint, ct, progress);
+                await DownloadMultiSegmentAsync(url, probeResponse, partFilePath, metaFilePath, totalLength.Value, effectiveConnections, customHeaders, existingCheckpoint, maxChunkSize, ct, progress);
             }
 
             // Delete checkpoint upon completion
@@ -228,6 +229,7 @@ namespace UniversalDownloader.Services
             int connectionCount,
             Dictionary<string, string>? customHeaders,
             DownloadCheckpoint? existingCheckpoint,
+            long? maxChunkSize,
             CancellationToken ct,
             IProgress<EngineProgressReport>? progress)
         {
@@ -359,11 +361,14 @@ namespace UniversalDownloader.Services
                         byte[] buf = new byte[BufferSize];
                         var workerSw = Stopwatch.StartNew();
                         long workerBytesRead = 0;
+                        long initialLimit = maxChunkSize.HasValue
+                            ? Math.Min(seg.EndOffset, seg.StartOffset + maxChunkSize.Value - 1)
+                            : seg.EndOffset;
 
-                        while (seg.CurrentOffset <= seg.EndOffset)
+                        while (seg.CurrentOffset <= initialLimit)
                         {
                             ct.ThrowIfCancellationRequested();
-                            int maxToRead = (int)Math.Min(buf.Length, seg.EndOffset - seg.CurrentOffset + 1);
+                            int maxToRead = (int)Math.Min(buf.Length, initialLimit - seg.CurrentOffset + 1);
                             if (maxToRead <= 0) break;
 
                             int r = await netStream.ReadAsync(buf.AsMemory(0, maxToRead), ct);
@@ -386,11 +391,17 @@ namespace UniversalDownloader.Services
                             ReportCurrentState();
                         }
                     }
+
+                    // If maxChunkSize bounded probe and more remains in this segment, fetch remaining slices
+                    if (seg.CurrentOffset <= seg.EndOffset)
+                    {
+                        await DownloadSegmentHttpRangeAsync(0, seg, url, fileHandle, customHeaders, host, connectionCount, r => Interlocked.Add(ref globalTotalBytesRead, r), ReportCurrentState, ct, maxChunkSize);
+                    }
                 }
                 else if (!seg.IsCompleted)
                 {
                     // Resuming worker 0
-                    await DownloadSegmentHttpRangeAsync(0, seg, url, fileHandle, customHeaders, host, connectionCount, r => Interlocked.Add(ref globalTotalBytesRead, r), ReportCurrentState, ct);
+                    await DownloadSegmentHttpRangeAsync(0, seg, url, fileHandle, customHeaders, host, connectionCount, r => Interlocked.Add(ref globalTotalBytesRead, r), ReportCurrentState, ct, maxChunkSize);
                 }
 
                 lock (segmentLock)
@@ -400,7 +411,7 @@ namespace UniversalDownloader.Services
                 }
 
                 // Work-Stealing Loop for Worker 0 when finished
-                await RunWorkStealingAsync(0, url, fileHandle, segments, segmentLock, customHeaders, host, connectionCount, () => Interlocked.Read(ref globalTotalBytesRead), r => Interlocked.Add(ref globalTotalBytesRead, r), ReportCurrentState, ct);
+                await RunWorkStealingAsync(0, url, fileHandle, segments, segmentLock, customHeaders, host, connectionCount, () => Interlocked.Read(ref globalTotalBytesRead), r => Interlocked.Add(ref globalTotalBytesRead, r), ReportCurrentState, ct, maxChunkSize);
             }, ct));
 
             // Launch workers 1..N-1
@@ -410,10 +421,10 @@ namespace UniversalDownloader.Services
                 activeWorkers.Add(Task.Run(async () =>
                 {
                     var seg = segments[workerId];
-                    await DownloadSegmentHttpRangeAsync(workerId, seg, url, fileHandle, customHeaders, host, connectionCount, r => Interlocked.Add(ref globalTotalBytesRead, r), ReportCurrentState, ct);
+                    await DownloadSegmentHttpRangeAsync(workerId, seg, url, fileHandle, customHeaders, host, connectionCount, r => Interlocked.Add(ref globalTotalBytesRead, r), ReportCurrentState, ct, maxChunkSize);
 
                     // Work-Stealing Loop for Worker i when finished
-                    await RunWorkStealingAsync(workerId, url, fileHandle, segments, segmentLock, customHeaders, host, connectionCount, () => Interlocked.Read(ref globalTotalBytesRead), r => Interlocked.Add(ref globalTotalBytesRead, r), ReportCurrentState, ct);
+                    await RunWorkStealingAsync(workerId, url, fileHandle, segments, segmentLock, customHeaders, host, connectionCount, () => Interlocked.Read(ref globalTotalBytesRead), r => Interlocked.Add(ref globalTotalBytesRead, r), ReportCurrentState, ct, maxChunkSize);
                 }, ct));
             }
 
@@ -449,7 +460,8 @@ namespace UniversalDownloader.Services
             int maxConns,
             Action<int> onBytesRead,
             Action onProgressTick,
-            CancellationToken ct)
+            CancellationToken ct,
+            long? maxChunkSize = null)
         {
             if (seg.CurrentOffset > seg.EndOffset)
             {
@@ -458,56 +470,64 @@ namespace UniversalDownloader.Services
                 return;
             }
 
-            seg.Status = "Connecting";
-            using var slot = await HostLimits.Instance.AcquireSlotAsync(host, maxConns, ct);
-
-            using var req = new HttpRequestMessage(HttpMethod.Get, url);
-            req.Headers.Range = new RangeHeaderValue(seg.CurrentOffset, seg.EndOffset);
-            req.Headers.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
-            if (customHeaders != null)
-            {
-                foreach (var (k, v) in customHeaders)
-                {
-                    req.Headers.TryAddWithoutValidation(k, v);
-                }
-            }
-
-            using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
-            if ((int)resp.StatusCode == 429 || (int)resp.StatusCode == 503)
-            {
-                HostLimits.Instance.ReportRateLimit(host);
-            }
-            resp.EnsureSuccessStatusCode();
-
-            seg.Status = "Downloading";
-            using var netStream = await resp.Content.ReadAsStreamAsync(ct);
-            byte[] buf = new byte[BufferSize];
-            var sw = Stopwatch.StartNew();
-            long recentBytes = 0;
-
             while (seg.CurrentOffset <= seg.EndOffset)
             {
                 ct.ThrowIfCancellationRequested();
-                int maxToRead = (int)Math.Min(buf.Length, seg.EndOffset - seg.CurrentOffset + 1);
-                if (maxToRead <= 0) break;
+                long chunkEnd = maxChunkSize.HasValue
+                    ? Math.Min(seg.EndOffset, seg.CurrentOffset + maxChunkSize.Value - 1)
+                    : seg.EndOffset;
 
-                int read = await netStream.ReadAsync(buf.AsMemory(0, maxToRead), ct);
-                if (read <= 0) break;
+                seg.Status = "Connecting";
+                using var slot = await HostLimits.Instance.AcquireSlotAsync(host, maxConns, ct);
 
-                await BandwidthLimiter.Instance.ConsumeAsync(read, ct);
-                await RandomAccess.WriteAsync(fileHandle, buf.AsMemory(0, read), seg.CurrentOffset, ct);
-                seg.CurrentOffset += read;
-                recentBytes += read;
-                onBytesRead(read);
-
-                if (sw.ElapsedMilliseconds >= 200)
+                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                req.Headers.Range = new RangeHeaderValue(seg.CurrentOffset, chunkEnd);
+                req.Headers.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
+                if (customHeaders != null)
                 {
-                    seg.SpeedBytesPerSec = recentBytes * 1000.0 / sw.ElapsedMilliseconds;
-                    sw.Restart();
-                    recentBytes = 0;
+                    foreach (var (k, v) in customHeaders)
+                    {
+                        req.Headers.TryAddWithoutValidation(k, v);
+                    }
                 }
 
-                onProgressTick();
+                using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+                if ((int)resp.StatusCode == 429 || (int)resp.StatusCode == 503)
+                {
+                    HostLimits.Instance.ReportRateLimit(host);
+                }
+                resp.EnsureSuccessStatusCode();
+
+                seg.Status = "Downloading";
+                using var netStream = await resp.Content.ReadAsStreamAsync(ct);
+                byte[] buf = new byte[BufferSize];
+                var sw = Stopwatch.StartNew();
+                long recentBytes = 0;
+
+                while (seg.CurrentOffset <= chunkEnd)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    int maxToRead = (int)Math.Min(buf.Length, chunkEnd - seg.CurrentOffset + 1);
+                    if (maxToRead <= 0) break;
+
+                    int read = await netStream.ReadAsync(buf.AsMemory(0, maxToRead), ct);
+                    if (read <= 0) break;
+
+                    await BandwidthLimiter.Instance.ConsumeAsync(read, ct);
+                    await RandomAccess.WriteAsync(fileHandle, buf.AsMemory(0, read), seg.CurrentOffset, ct);
+                    seg.CurrentOffset += read;
+                    recentBytes += read;
+                    onBytesRead(read);
+
+                    if (sw.ElapsedMilliseconds >= 200)
+                    {
+                        seg.SpeedBytesPerSec = recentBytes * 1000.0 / sw.ElapsedMilliseconds;
+                        sw.Restart();
+                        recentBytes = 0;
+                    }
+
+                    onProgressTick();
+                }
             }
 
             seg.IsCompleted = seg.CurrentOffset > seg.EndOffset;
@@ -531,7 +551,8 @@ namespace UniversalDownloader.Services
             Func<long> getTotalRead,
             Action<int> onBytesRead,
             Action onProgressTick,
-            CancellationToken ct)
+            CancellationToken ct,
+            long? maxChunkSize = null)
         {
             while (!ct.IsCancellationRequested)
             {
@@ -599,7 +620,8 @@ namespace UniversalDownloader.Services
                     maxConns,
                     onBytesRead,
                     onProgressTick,
-                    ct);
+                    ct,
+                    maxChunkSize);
             }
         }
 
