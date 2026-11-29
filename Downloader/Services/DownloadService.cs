@@ -1742,6 +1742,16 @@ namespace UniversalDownloader.Services
                 psi.ArgumentList.Add(cookiesFromBrowser);
             }
 
+            bool usedDownloadSections = false;
+            if (useTrimming && trimEndSeconds > trimStartSeconds)
+            {
+                string sectionArg = $"*{trimStartSeconds.ToString("F3", CultureInfo.InvariantCulture)}-{trimEndSeconds.ToString("F3", CultureInfo.InvariantCulture)}";
+                psi.ArgumentList.Add("--download-sections");
+                psi.ArgumentList.Add(sectionArg);
+                psi.ArgumentList.Add("--force-keyframes-at-cuts");
+                usedDownloadSections = true;
+            }
+
             string ffmpegDir = Path.GetDirectoryName(_dependencyManager.FfmpegExecutablePath) ?? AppContext.BaseDirectory;
             if (File.Exists(_dependencyManager.FfmpegExecutablePath) || _dependencyManager.IsFfmpegReady)
             {
@@ -1866,7 +1876,7 @@ namespace UniversalDownloader.Services
                                 }
                             }
 
-                            if (useTrimming && trimEndSeconds > trimStartSeconds)
+                            if (useTrimming && trimEndSeconds > trimStartSeconds && !usedDownloadSections)
                             {
                                 await TrimLocalVideoAsync(downloadedFile, finalDestinationFolder, extractAudio, audioFormat, trimStartSeconds, trimEndSeconds, cancellationToken);
                             }
@@ -2864,6 +2874,12 @@ namespace UniversalDownloader.Services
                 {
                     ProgressChanged?.Invoke(this, args);
                 }
+            }
+
+            if (line.Contains("time ranges:", StringComparison.OrdinalIgnoreCase))
+            {
+                EmitProgress("Downloading requested time section...", null, 0, true);
+                return;
             }
 
             string dlLabel = "[download]";
